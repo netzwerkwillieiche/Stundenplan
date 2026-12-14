@@ -4302,7 +4302,7 @@ test('RSS: Einträge lesen, HTML zu Text, leerer Kanal', async () => {
   const rss = await import('./rss.js');
   const xml = `<?xml version="1.0"?><rss version="2.0"><channel><title>WebUntis Feed</title>
     <item><title><![CDATA[Planbau &amp; Räume]]></title>
-      <link>https://gho-berlin.webuntis.com/WebUntis?school=gho-berlin</link>
+      <link>https://beispiel.webuntis.com/WebUntis?school=gym-beispiel</link>
       <description><![CDATA[<p>Ab Montag gilt der <b>neue Plan</b>.<br>Details: <a href="https://schule.de/plan">hier</a></p>]]></description>
       <pubDate>Mon, 07 Sep 2026 10:00:00 +0200</pubDate><guid>n-1</guid></item>
     <item><title>Aula gesperrt &amp; Mensa offen</title><description>Bis Freitag.</description></item>
@@ -4311,7 +4311,7 @@ test('RSS: Einträge lesen, HTML zu Text, leerer Kanal', async () => {
   assert.equal(a.id, 'n-1');
   assert.equal(a.titel, 'Planbau & Räume', 'CDATA traegt HTML - die Entity wird aufgeloest');
   assert.equal(a.datum, '2026-09-07');
-  assert.equal(a.link, 'https://gho-berlin.webuntis.com/WebUntis?school=gho-berlin');
+  assert.equal(a.link, 'https://beispiel.webuntis.com/WebUntis?school=gym-beispiel');
   assert.equal(a.text, 'Ab Montag gilt der neue Plan.\nDetails: [hier](https://schule.de/plan)',
     'Umbruch bleibt, der Link wird Markdown, sonst keine Tags');
   assert.equal(b.titel, 'Aula gesperrt & Mensa offen', 'ausserhalb von CDATA werden Entities aufgeloest');
