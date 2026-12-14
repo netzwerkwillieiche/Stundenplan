@@ -1878,3 +1878,7 @@ td.slot.pruefung.pr-fort::after { border-top-width: 0; }
 .zust-wahl .check { display: inline-flex; align-items: center; gap: .35rem; }
 .zust-avatare { display: inline-flex; flex: none; }
 .zust-avatare > * + * { margin-left: -.35rem; }
+
+/* Bericht zum Mitschicken (Admin > Nachrichten): Text, wie er ist, umbrechend und scrollbar. */
+pre.bericht { white-space: pre-wrap; word-break: break-word; font-size: .8rem; margin: .5rem 0 0;
+  padding: .6rem .75rem; border-radius: var(--radius-sm); background: var(--bg-soft); max-height: 20rem; overflow: auto; }

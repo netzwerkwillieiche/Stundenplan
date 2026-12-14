@@ -102,6 +102,7 @@ $('#addAbsence').onsubmit = async e => {
     // Vorher merken, was an diesen Tagen stand: Rueckgaengig stellt je Tag den alten Eintrag
     // wieder her oder nimmt den neuen weg.
     const vorher = new Map(abmeldungen.map(a => [a.date, a]));
+    const ab = Number(f.von_stunde.value) || null, bis = Number(f.bis_stunde.value) || null;
     const r = await api('POST', '/api/absences', {
       from: f.from.value, to: f.to.value,
       von_stunde: Number(f.von_stunde.value) || null,
@@ -110,7 +111,12 @@ $('#addAbsence').onsubmit = async e => {
     });
     bearbeitenEnde();
     await loadAbsences();
-    rueckgaengig(`${r.dates.length} Tag(e) abgemeldet` + (r.von ? `, ${stunden(r.von, r.bis)}.` : '.'), async () => {
+    // Ueber mehrere Tage gilt "ab" am ersten und "bis" am letzten Tag - genau so steht es auch da.
+    const tagKurz = d => WEEKDAY[new Date(d + 'T00:00:00Z').getUTCDay()].slice(0, 2);
+    const zeitraum = !r.mehrtaegig ? (r.von ? `, ${stunden(r.von, r.bis)}.` : '.')
+      : [ab ? `, ${tagKurz(r.dates[0])} ab der ${ab}. Stunde` : '',
+         bis ? `${ab ? '' : ','} bis ${tagKurz(r.dates.at(-1))} zur ${bis}. Stunde` : ''].join('') + '.';
+    rueckgaengig(`${r.dates.length} Tag(e) abgemeldet${zeitraum}`, async () => {
       for (const d of r.dates) {
         const alt = vorher.get(d);
         if (alt) await api('POST', '/api/absences', abmeldungFelder(alt));

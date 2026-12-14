@@ -194,7 +194,9 @@ export async function kopieren(text) {
     toast('Kopiert.', true);
   } catch {
     await frageFenster(ende => {
-      const feld = h('input', { value: text, readOnly: true });
+      // Mehrzeiliges (Bericht, KI-Anleitung) im Textfeld - ein input verschluckt die Zeilenumbrueche.
+      const feld = text.includes('\n') ? h('textarea', { value: text, readOnly: true, rows: 8 })
+        : h('input', { value: text, readOnly: true });
       setTimeout(() => feld.select(), 0);
       return [h('label', { className: 'field' }, 'Zum Kopieren: markieren und kopieren', feld),
         h('div', { className: 'row end' }, h('button', { type: 'button', className: 'primary', textContent: 'Fertig', onclick: () => ende(true) }))];

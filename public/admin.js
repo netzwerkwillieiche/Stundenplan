@@ -35,7 +35,7 @@ const PANELS = [
 // Gruppe sichtbar - die Wahl wird gemerkt wie die zuletzt geoeffnete Ansicht.
 const ADMIN_GRUPPEN = [
   { key: 'raster', titel: 'Stundenraster', panels: ['days', 'periods'] },
-  { key: 'stamm', titel: 'Stammdaten', panels: ['subjects', 'teachers', 'rooms', 'courses'] },
+  { key: 'stamm', titel: 'Stammdaten', panels: ['__stammImport', 'subjects', 'teachers', 'rooms', 'courses'] },
   { key: 'nutzer', titel: 'Nutzer', panels: ['__users', '__registration'] },
   { key: 'system', titel: 'System', panels: ['__untis', '__nachrichten', '__sicherung'] },
   // Postfach (Tickets, die in der App bleiben) und - falls genutzt - die Anbindung an VNW.
@@ -106,6 +106,7 @@ export async function loadAdmin() {
     __raumplan: () => raumplanPanel(rooms),
     __vnw: () => vnwPanel(),
     __postfach: () => postfachPanel(),
+    __stammImport: () => stammImportPanel(),
     __sicherung: () => sicherungPanel(),
     __users: () => usersPanel(users),
     __news: () => textPanel('news', 'Neuigkeiten',
@@ -198,12 +199,27 @@ function nachrichtenPanel(s) {
       await loadAdmin();
     } catch (err) { oops(err); }
   };
+  // Kommt nichts an, sagt der Bericht, an welcher Stelle - zum Mitschicken.
+  const bericht = h('pre', { className: 'bericht', hidden: true });
+  const berichtKnopf = h('button', { type: 'button', className: 'ghost', textContent: 'Bericht: Was liefert WebUntis?',
+    onclick: async () => {
+      berichtKnopf.disabled = true;
+      try {
+        const r = await api('GET', '/api/untis/nachrichten-bericht');
+        bericht.textContent = r.bericht; bericht.hidden = false; kopierKnopf.hidden = false;
+      } catch (err) { oops(err); }
+      finally { berichtKnopf.disabled = false; }
+    } });
+  const kopierKnopf = h('button', { type: 'button', className: 'tiny ghost', textContent: 'Kopieren', hidden: true,
+    onclick: () => kopieren(bericht.textContent) });
   return h('section', { className: 'card' },
     h('h3', { textContent: 'Nachrichten der Schule' }),
     h('p', { className: 'muted small', textContent:
       'Erscheinen unter Hausaufgaben/ToDo → Nachrichten: die „Nachrichten zum Tag" aus WebUntis und der RSS-Feed. '
       + 'Die Feed-Adresse meldet WebUntis meist selbst — dann kann das Feld leer bleiben.' }),
-    form);
+    form,
+    h('div', { className: 'row' }, berichtKnopf, kopierKnopf),
+    bericht);
 }
 
 // Hier ist nichts einzurichten: die Schule setzt der erste Nutzer, dessen WebUntis-Anmeldung
@@ -562,16 +578,112 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
     } catch (err) { oops(err); }
   };
 
-  setzeKinder(karte, 
+  // JSON: herunterladen, einfuegen (z. B. von einer KI gebaut) und danach hier weiter bearbeiten.
+  // Eingefuegt landet es nur im Editor - gespeichert wird erst mit "Speichern", Rueckgaengig geht.
+  const uebernehmen = text => {
+    let roh;
+    try { roh = JSON.parse(text); } catch { return toast('Das ist kein gültiges JSON.'); }
+    if (!roh || !Array.isArray(roh.etagen) || !roh.etagen.length)
+      return toast('Ein Raumplan braucht „etagen" – siehe „Anleitung für KI kopieren".');
+    const neu = saeubern(roh);
+    const felder = p => p.etagen.reduce((n, e) => n + (Array.isArray(e?.felder) ? e.felder.length : 0), 0);
+    const weg = felder(roh) - felder(neu), wegEtagen = roh.etagen.length - neu.etagen.length;
+    merke(); plan = neu; etage = 0; male();
+    toast(`Eingefügt: ${neu.etagen.length} Etage(n), ${felder(neu)} Felder`
+      + (wegEtagen > 0 ? ` – ${wegEtagen} Etage(n) zu viel` : '')
+      + (weg > 0 ? ` – ${weg} Feld(er) lagen außerhalb oder waren zu viele` : '')
+      + '. Noch nicht gespeichert.', true);
+  };
+  const dateiWahl = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  dateiWahl.onchange = async () => {
+    const f = dateiWahl.files?.[0];
+    if (f) uebernehmen(await f.text());
+    dateiWahl.value = '';
+  };
+  const jsonZeile = h('div', { className: 'row rp-fuss' },
+    h('small', { className: 'muted', textContent: 'JSON:' }),
+    h('button', { type: 'button', className: 'tiny ghost', textContent: 'Herunterladen', onclick: () => {
+      const a = h('a', { download: 'raumplan.json',
+        href: URL.createObjectURL(new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' })) });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } }),
+    h('button', { type: 'button', className: 'tiny ghost', textContent: 'Datei laden …', onclick: () => dateiWahl.click() }),
+    h('button', { type: 'button', className: 'tiny ghost', textContent: 'Einfügen …', onclick: async () => {
+      const text = await eingabe('Raumplan als JSON einfügen', '', { mehrzeilig: true, ok: 'Übernehmen' });
+      if (text) uebernehmen(text);
+    } }),
+    h('button', { type: 'button', className: 'tiny ghost', textContent: 'Anleitung für KI kopieren',
+      onclick: () => kopieren(kiAnleitung(plan)) }),
+    dateiWahl);
+
+  setzeKinder(karte,
     karte.firstChild, karte.children[1],
     etagenLeiste, etagenForm, werkzeuge, auswahlBox, flaeche, raumListe,
     h('div', { className: 'row rp-fuss' },
       h('small', { className: 'muted', textContent: 'Weg testen:' }), von, nach,
       h('button', { type: 'button', className: 'tiny ghost', textContent: 'Weg zeigen', onclick: testen }), hinweis),
+    jsonZeile,
     h('div', { className: 'row rp-fuss' },
       h('label', { className: 'check' }, frei, ' Für alle sichtbar (vorher nur Admins — zum Testen)'),
       speichern));
   male();
+}
+
+/** Der Text fuer eine KI, die einen Raumplan bauen soll - Format, Regeln und der aktuelle Stand. */
+const kiAnleitung = plan => [
+  'Baue einen Raumplan für meine Schule als JSON, genau in diesem Format (gib nur das JSON aus):',
+  '{ "kachel": 24, "etagen": [ { "name": "EG", "b": 40, "h": 25, "felder": [',
+  '  { "x": 0, "y": 10, "w": 40, "h": 3, "art": "flur", "name": "", "gesperrt": 0, "zugang": "beide", "hoch": 0 },',
+  '  { "x": 2, "y": 4, "w": 6, "h": 6, "art": "raum", "name": "A101", "gesperrt": 0, "zugang": "beide", "hoch": 0 } ] } ] }',
+  '',
+  'Regeln:',
+  `- Raster in Kacheln: x nach rechts, y nach unten, (0,0) oben links. Eine Etage ist b Kacheln breit (höchstens ${GRENZEN.breite}) und h hoch (höchstens ${GRENZEN.hoehe}). Höchstens ${GRENZEN.etagen} Etagen und ${GRENZEN.felder} Felder je Etage.`,
+  '- Etagen von unten nach oben (EG zuerst).',
+  `- art ist eine von: ${Object.keys(ARTEN).join(', ')}. Kacheln ohne Feld sind Wand.`,
+  '- Wege laufen nur über flur, treppe, freizeit, hof und sport – nie durch Räume. Jeder Raum muss an einen Flur grenzen.',
+  '- Räume (art "raum") brauchen einen name, genau wie sie im Stundenplan heißen, z. B. "A213".',
+  '- Treppen brauchen einen name: Treppen gleichen Namens verbinden die Etagen. "hoch": n lässt eine Treppe n Etagen nach oben weiterreichen.',
+  `- zugang ist eine von: ${Object.keys(ZUGANG).join(', ')}. "gesperrt": 1 nimmt ein Feld aus der Wegsuche.`,
+  '- Spätere Felder liegen über früheren.',
+  '',
+  'Der aktuelle Plan zum Weiterbauen:',
+  JSON.stringify(plan),
+].join('\n');
+
+// Stammdaten per JSON: viele auf einmal. Was es schon gibt, wird erkannt - nichts steht doppelt.
+const STAMM_BEISPIEL = JSON.stringify({
+  faecher: [{ name: 'Mathematik', kuerzel: 'MA' }], lehrer: [{ name: 'Frau Müller' }], raeume: [{ name: 'A213' }],
+  kurse: [{ id: 'MA-GK1', titel: 'Mathe GK 1', fach: 'Mathematik', lehrer: 'Frau Müller' }],
+}, null, 2);
+
+function stammImportPanel() {
+  const feld = h('textarea', { rows: 8, placeholder: STAMM_BEISPIEL, spellcheck: false });
+  const datei = h('input', { type: 'file', accept: '.json,application/json' });
+  datei.onchange = async () => { const f = datei.files?.[0]; if (f) feld.value = await f.text(); };
+  const los = h('button', { type: 'button', className: 'primary', textContent: 'Importieren', onclick: async () => {
+    let daten;
+    try { daten = JSON.parse(feld.value); } catch { return toast('Das ist kein gültiges JSON.'); }
+    los.disabled = true;
+    try {
+      const r = await api('POST', '/api/stammdaten', daten);
+      const summe = k => ['faecher', 'lehrer', 'raeume', 'kurse'].reduce((n, t) => n + r[t][k], 0);
+      toast(`${summe('neu')} neu, ${summe('geaendert')} geändert, ${summe('schon_da')} schon da`
+        + (r.uebersprungen.length ? `, ${r.uebersprungen.length} übersprungen (WebUntis/eingebaut)` : '')
+        + (r.fehler.length ? ` – ${r.fehler.length} Fehler: ${r.fehler.slice(0, 3).join('; ')}` : '') + '.', !r.fehler.length);
+      await loadAdmin();
+    } catch (err) { oops(err); }
+    finally { los.disabled = false; }
+  } });
+  return h('section', { className: 'card wide' },
+    h('h3', { textContent: 'Import (JSON)' }),
+    h('p', { className: 'muted small', textContent: 'Viele Fächer, Lehrer, Räume und Kurse auf einmal. Was es schon '
+      + 'gibt, wird erkannt – Namen ohne Rücksicht auf Groß/Klein, Kurse über die ID –, nichts steht danach doppelt, '
+      + 'gelöscht wird nichts. Fach und Lehrer eines Kurses stehen mit Namen und werden bei Bedarf mit angelegt.' }),
+    h('div', { className: 'row' }, datei,
+      h('button', { type: 'button', className: 'tiny ghost', textContent: 'Beispiel kopieren', onclick: () => kopieren(STAMM_BEISPIEL) })),
+    feld,
+    h('div', { className: 'row end' }, los));
 }
 
 function untisPanel(s) {

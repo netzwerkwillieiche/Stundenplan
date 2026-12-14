@@ -4553,6 +4553,10 @@ test('Nachrichten der Schule: Tagesnachrichten und Feed, schulweit, hoechstens s
   t.after(() => { netz.lookup = echt; });
 
   const raster = [{ day: 2, timeUnits: [{ name: '1', startTime: 800, endTime: 845 }] }];
+  // Relativ zu heute: /api/nachrichten zeigt nur die letzten 60 Tage - ein festes Datum fiel
+  // irgendwann heraus, und der Test kippte von selbst.
+  const feedTag = new Date(Date.now() - 3 * 86_400_000);
+  const feedZeit = feedTag.toUTCString(), feedIso = feedTag.toISOString().slice(0, 10);
   let feedAufrufe = 0;
   const stub = stubUntis({ raster, stunden: [], rest: url => {
     if (url.includes('newsWidgetData')) return { data: { messagesOfDay: [
@@ -4562,7 +4566,7 @@ test('Nachrichten der Schule: Tagesnachrichten und Feed, schulweit, hoechstens s
     if (url.includes('monitor/rss')) {
       feedAufrufe++;
       return new Response(`<rss version="2.0"><channel><item><title>Aus dem Feed</title>
-        <description>Text im Feed</description><guid>f-1</guid><pubDate>Tue, 08 Sep 2026 08:00:00 +0200</pubDate></item></channel></rss>`,
+        <description>Text im Feed</description><guid>f-1</guid><pubDate>${feedZeit}</pubDate></item></channel></rss>`,
       { headers: { 'content-type': 'application/rss+xml' } });
     }
     return null;
@@ -4579,7 +4583,7 @@ test('Nachrichten der Schule: Tagesnachrichten und Feed, schulweit, hoechstens s
     [['rss', 'Aus dem Feed'], ['untis', 'Mensa'], ['untis', 'Planbau']]);
   const planbau = liste.find(n => n.titel === 'Planbau');
   assert.equal(planbau.text, 'Ab Montag neuer Plan.\nSiehe [Aushang](https://schule.de/p)');
-  assert.equal(liste.find(n => n.quelle === 'rss').datum, '2026-09-08');
+  assert.equal(liste.find(n => n.quelle === 'rss').datum, feedIso);
   assert.equal(db.prepare("SELECT rss_url FROM schools WHERE school = 'gym-nord'").get().rss_url,
     'https://nord.webuntis.com/WebUntis/monitor/rss?school=gym-nord', 'die Feed-Adresse merkt sich die Schule');
   assert.equal(feedAufrufe, 1);
@@ -6080,6 +6084,15 @@ test('Android-App: /api/widget - Stunden des Tages, offene Hausaufgaben, Pruefun
   assert.match(ohne.tag, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal((await wim('GET', '/api/widget?tag=quatsch')).status, 400);
 
+  // Raumwechsel aus WebUntis: der regulaere Raum kommt als raum_alt mit, beim eigenen Eintrag null.
+  assert.deepEqual([r.body.stunden[0].raum_alt, r.body.stunden[0].lehrer_alt], [null, null]);
+  const naechsterMittwoch = new Date(d.getTime() + 2 * 86_400_000).toISOString().slice(0, 10);
+  db.prepare(`INSERT INTO untis_lessons(user_id, date, period_id, course_id, room, status, teacher, room_regulaer)
+              VALUES(?, ?, ?, 'WID01', '112', 'regular', 'Hein', '348')`).run(wimId, naechsterMittwoch, cfg.periods[2].id);
+  const mi = (await wim('GET', `/api/widget?tag=${naechsterMittwoch}`)).body.stunden;
+  assert.deepEqual(mi.map(s => [s.raum, s.raum_alt, s.lehrer]), [['112', '348', 'Hein']]);
+  db.prepare('DELETE FROM untis_lessons WHERE user_id = ?').run(wimId);
+
   // Abhaken der WebUntis-Aufgabe ueber dieselbe id - dann ist sie im Widget weg.
   assert.equal((await wim('POST', `/api/homework/${untis.id}/done`)).status, 200);
   assert.deepEqual((await wim('GET', `/api/widget?tag=${naechsterMontag}`)).body.hausaufgaben.map(h => h.text), ['Atlas S. 40']);
@@ -7412,4 +7425,130 @@ test('Board: mehrere Zustaendige, freie Namen - und es zaehlt nur, was mich betr
   zustaendigeUebernehmen(); zustaendigeUebernehmen();
   assert.deepEqual(db.prepare('SELECT user_id, name FROM todo_zustaendige WHERE todo_id = ?').all(Number(lastInsertRowid))
     .map(r => ({ ...r })), [{ user_id: benId, name: null }]);
+});
+
+// --- 3.2.0 -------------------------------------------------------------------------------------
+
+test('Abmeldung ueber mehrere Tage: "ab" gilt am ersten, "bis" am letzten Tag', async () => {
+  const [abi] = await register('abw-abi');
+  const tag = naechsterMontag();
+  const plus = n => new Date(new Date(tag + 'T00:00:00Z').getTime() + n * 86_400_000).toISOString().slice(0, 10);
+  const letzte = (await abi('GET', '/api/config')).body.periods.reduce((m, p) => Math.max(m, p.nr), 0);
+  const stand = async () => Object.fromEntries((await abi('GET', '/api/absences')).body.map(a => [a.date, [a.von, a.bis]]));
+  const ab = (from, to, von_stunde, bis_stunde) => abi('POST', '/api/absences', { from, to, von_stunde, bis_stunde });
+
+  // Mo ab der 4. bis Di zur 2. - vorher galt "4. bis 2." an jedem Tag (und war sogar ein Fehler).
+  assert.equal((await ab(tag, plus(1), 4, 2)).status, 200);
+  // Drei Tage: der mittlere ganz.
+  assert.equal((await ab(plus(2), plus(4), 5, 2)).status, 200);
+  // Nur "ab" / nur "bis".
+  assert.equal((await ab(plus(7), plus(8), 3, null)).status, 200);
+  assert.equal((await ab(plus(14), plus(15), null, 2)).status, 200);
+  // Ein Tag wie bisher - und dort bleibt "bis vor ab" ein Fehler.
+  assert.equal((await ab(plus(21), plus(21), 4, 2)).status, 400);
+  assert.equal((await ab(plus(21), plus(21), 2, 4)).status, 200);
+
+  const s = await stand();
+  assert.deepEqual(s[tag], [4, letzte]);
+  assert.deepEqual(s[plus(1)], [1, 2]);
+  assert.deepEqual([s[plus(2)], s[plus(3)], s[plus(4)]], [[5, letzte], [null, null], [1, 2]]);
+  assert.deepEqual([s[plus(7)], s[plus(8)]], [[3, letzte], [null, null]]);
+  assert.deepEqual([s[plus(14)], s[plus(15)]], [[null, null], [1, 2]]);
+  assert.deepEqual(s[plus(21)], [2, 4]);
+});
+
+test('Stammdaten-Import: viele auf einmal, nichts doppelt, WebUntis und Eingebautes bleiben', async () => {
+  const { db, FREI } = await import('./db.js');
+  const admin = await login('admin', 'geheim');
+  const [nina] = await register('stamm-nina');
+  const daten = {
+    faecher: [{ name: 'Imp-Mathe', kuerzel: 'IM' }],
+    lehrer: [{ name: 'Imp Frau Müller' }, { name: '  imp frau müller ' }],
+    raeume: [{ name: 'Imp-A1' }],
+    kurse: [{ id: 'IMP-K1', titel: 'Imp Kurs 1', fach: 'Imp-Mathe', lehrer: 'Imp Frau Müller' },
+      { id: 'IMP-K2', titel: 'Imp Kurs 2', fach: 'Imp-Physik', lehrer: 'Imp Herr Neu' }],
+  };
+  assert.equal((await nina('POST', '/api/stammdaten', daten)).status, 403, 'nur Admins');
+  assert.equal((await admin('POST', '/api/stammdaten', [])).status, 400);
+  assert.equal((await admin('POST', '/api/stammdaten', { lehrer: 'Frau X' })).status, 400);
+
+  const r1 = (await admin('POST', '/api/stammdaten', daten)).body;
+  assert.deepEqual(r1.lehrer, { neu: 2, geaendert: 0, schon_da: 1 }, 'Groß/Klein und Ränder egal - plus der Lehrer aus dem Kurs');
+  assert.deepEqual(r1.faecher, { neu: 2, geaendert: 0, schon_da: 0 }, 'das Fach aus dem Kurs kommt mit');
+  assert.deepEqual([r1.raeume.neu, r1.kurse.neu], [1, 2]);
+  assert.equal(db.prepare("SELECT count(*) n FROM teachers WHERE name = 'imp frau müller'").get().n, 1, 'nur einmal da');
+
+  // Derselbe Import noch einmal: nichts doppelt, alles "schon da".
+  const r2 = (await admin('POST', '/api/stammdaten', daten)).body;
+  assert.deepEqual([r2.faecher.neu, r2.lehrer.neu, r2.raeume.neu, r2.kurse.neu], [0, 0, 0, 0]);
+  assert.deepEqual([r2.lehrer.schon_da, r2.kurse.schon_da], [2, 2]);
+
+  // Aenderungen: anderes Kuerzel, neuer Titel; ohne "fach" bleibt das bisherige Fach.
+  const r3 = (await admin('POST', '/api/stammdaten', { faecher: [{ name: 'imp-mathe', kuerzel: 'IX' }],
+    kurse: [{ id: 'imp-k1', titel: 'Imp Kurs 1 neu', lehrer: 'Imp Frau Müller' }] })).body;
+  assert.deepEqual([r3.faecher.geaendert, r3.kurse.geaendert], [1, 1]);
+  const k1 = db.prepare("SELECT c.title, s.name AS fach FROM courses c LEFT JOIN subjects s ON s.id = c.subject_id WHERE c.id = 'IMP-K1'").get();
+  assert.deepEqual({ ...k1 }, { title: 'Imp Kurs 1 neu', fach: 'Imp-Mathe' });
+  assert.equal(db.prepare("SELECT short FROM subjects WHERE name = 'Imp-Mathe'").get().short, 'IX');
+
+  // WebUntis-Kurse und die eingebaute Freistunde werden nicht angefasst.
+  db.prepare("INSERT INTO courses(id, title, from_untis) VALUES('IMP-UNTIS', 'Original', 1)").run();
+  const r4 = (await admin('POST', '/api/stammdaten', { kurse: [{ id: 'IMP-UNTIS', titel: 'Überschrieben' },
+    { id: FREI, titel: 'Kaputt' }, { titel: 'ohne id' }] })).body;
+  assert.deepEqual(r4.uebersprungen.sort(), ['IMP-UNTIS', FREI].sort());
+  assert.equal(r4.fehler.length, 1);
+  assert.equal(db.prepare("SELECT title FROM courses WHERE id = 'IMP-UNTIS'").get().title, 'Original');
+});
+
+test('Ausfall zurueckgenommen: wartende Meldung weg, zugestellte bekommt "findet doch statt"', async () => {
+  const { db, standardSchule } = await import('./db.js');
+  const { stundenSchreiben } = await import('./index.js');
+  const [, id] = await register('widerruf-wim');
+  const schule = standardSchule();
+  const perioden = db.prepare('SELECT * FROM periods WHERE school_id = ? ORDER BY nr').all(schule.id);
+  const tag = naechsterMontag();
+  const stunde = (extra = {}) => ({ date: tag, start: perioden[3].start_time, subject: 'Wid-Mathe', course_id: 'WID-MA',
+    room: 'R1', status: 'regular', info: null, lesson_text: null, teacher: 'Hr. X', ...extra });
+  const lauf = s => stundenSchreiben({ userId: id, schule, perioden, stunden: [s], von: tag, bis: tag, vollstaendig: false });
+  const meldungen = () => db.prepare(`SELECT title, delivered_at, faellig_at FROM notifications
+    WHERE user_id = ? AND kind = 'ausfall' ORDER BY id`).all(id).map(r => ({ ...r }));
+
+  // Mit Vorlauf: die Meldung wartet - wird der Ausfall zurueckgenommen, geht sie nicht mehr hinaus.
+  db.prepare('UPDATE users SET push_plan = ? WHERE id = ?')
+    .run(JSON.stringify({ ausfall: [{ modus: 'vorlauf', vorlauf_min: 30, bezug: 'stunde' }] }), id);
+  lauf(stunde());
+  lauf(stunde({ status: 'cancelled' }));
+  assert.equal(meldungen().length, 1);
+  assert.ok(meldungen()[0].faellig_at, 'wartet auf ihren Zeitpunkt');
+  lauf(stunde());
+  assert.deepEqual(meldungen(), [], 'zurückgenommen, bevor sie hinausging - und kein "doch statt"');
+
+  // Sofort und schon zugestellt: dann kommt "findet doch statt". Faellt sie wieder aus: erneut gemeldet.
+  db.prepare('UPDATE users SET push_plan = NULL WHERE id = ?').run(id);
+  lauf(stunde({ status: 'cancelled' }));
+  db.prepare("UPDATE notifications SET delivered_at = datetime('now') WHERE user_id = ?").run(id);
+  lauf(stunde());
+  assert.deepEqual(meldungen().map(m => m.title), ['Wid-Mathe fällt aus', 'Wid-Mathe findet doch statt']);
+  lauf(stunde({ status: 'cancelled' }));
+  assert.equal(meldungen().map(m => m.title).at(-1), 'Wid-Mathe fällt aus', 'die Sperre schluckt den neuen Ausfall nicht');
+});
+
+test('WebUntis-REST: ohne Token 401, dann einmal Token holen und weiter', async t => {
+  const { createServer } = await import('node:http');
+  let tokens = 0;
+  const server = createServer((req, res) => {
+    if (req.url.startsWith('/WebUntis/api/token/new')) { tokens++; res.writeHead(200); return res.end('aaa.bbb.ccc'); }
+    if (req.headers.authorization !== 'Bearer aaa.bbb.ccc') { res.writeHead(401); return res.end(); }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: { messagesOfDay: [{ id: 7, subject: 'Wandertag', text: '<p>Bitte Schuhe</p>' }] } }));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const untis = await import('./untis.js');
+  const sitzung = { host: `http://127.0.0.1:${server.address().port}`, cookie: 'JSESSIONID=x' };
+  const eins = await untis.tagesNachrichten(sitzung, '2026-12-14');
+  const zwei = await untis.tagesNachrichten(sitzung, '2026-12-15');
+  assert.deepEqual(eins.nachrichten.map(n => n.titel), ['Wandertag']);
+  assert.equal(zwei.nachrichten.length, 1);
+  assert.equal(tokens, 1, 'der Token wird je Sitzung nur einmal geholt');
 });

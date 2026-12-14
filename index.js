@@ -9,7 +9,8 @@ import { iconPng } from './icon.js';
 import { pushKey, anstupsen } from './push.js';
 import { untisKey, verschluesseln, entschluesseln, login, loginMitSchluessel, stundenplan, logout,
          aufbereiten, schulenSuchen, ohneSchema, untisHostOk, ferien, raster,
-         hausaufgaben, pruefungen as untisPruefungen, texteDiagnose, tagesNachrichten } from './untis.js';
+         hausaufgaben, pruefungen as untisPruefungen, texteDiagnose, tagesNachrichten,
+         rest as untisRest } from './untis.js';
 import { lese as rssLese } from './rss.js';
 import { saeubern as raumplanSaeubern } from './public/raumplan.js';
 import { IservFehler, anmelden as iservAnmelden, abmelden as iservAbmelden,
@@ -974,6 +975,77 @@ for (const [table, felder] of [['subjects', ['name', 'short']], ['rooms', ['name
     res.json({ ok: true });
   });
 }
+
+/**
+ * Stammdaten per JSON - ein Massenimport statt hundertmal eintippen:
+ * { faecher:[{name,kuerzel}], lehrer:[{name}], raeume:[{name}], kurse:[{id,titel,fach,lehrer}] }
+ *
+ * Ergaenzt und aendert, loescht nie. Doppelte - mit dem Bestand und innerhalb des JSON - werden
+ * erkannt: Namen ohne Ruecksicht auf Gross/Klein (die Spalten sind NOCASE), Kurse ueber die ID.
+ * "Frau Mueller" steht also nie zweimal da. Was aus WebUntis kam und die eingebauten Eintraege
+ * (Freistunde) bleiben unberuehrt. Alles in EINER Transaktion: ganz oder gar nicht.
+ */
+const STAMM_MAX = 2000;
+app.post('/api/stammdaten', auth, admin, bremse('stammdaten', 20), (req, res) => {
+  const b = req.body;
+  if (!b || typeof b !== 'object' || Array.isArray(b))
+    return res.status(400).json({ error: 'Erwartet wird ein JSON-Objekt mit faecher, lehrer, raeume und/oder kurse' });
+  const teile = {};
+  for (const k of ['faecher', 'lehrer', 'raeume', 'kurse']) {
+    if (b[k] != null && !Array.isArray(b[k])) return res.status(400).json({ error: `„${k}" muss eine Liste sein` });
+    teile[k] = b[k] ?? [];
+    if (teile[k].length > STAMM_MAX) return res.status(400).json({ error: `Höchstens ${STAMM_MAX} Einträge je Liste` });
+  }
+  const zaehler = () => ({ neu: 0, geaendert: 0, schon_da: 0 });
+  const erg = { faecher: zaehler(), lehrer: zaehler(), raeume: zaehler(), kurse: zaehler(), uebersprungen: [], fehler: [] };
+  const txt = (v, max) => String(v ?? '').trim().slice(0, max);
+  // Ein Name -> seine id; fehlt er, wird er angelegt (und zaehlt als neu).
+  const idVon = (table, k, name) => {
+    if (!name) return null;
+    const da = sql(`SELECT id FROM ${table} WHERE name = ?`).get(name);
+    if (da) return da.id;
+    erg[k].neu++;
+    return Number(sql(`INSERT INTO ${table}(name) VALUES(?)`).run(name).lastInsertRowid);
+  };
+
+  transaktion(() => {
+    teile.faecher.forEach((f, i) => {
+      const name = txt(f?.name, 40);
+      if (!name) return erg.fehler.push(`faecher[${i}]: Name fehlt`);
+      const kuerzel = f?.kuerzel == null ? null : (txt(f.kuerzel, 40) || null);
+      const da = sql('SELECT id, short, from_untis FROM subjects WHERE name = ?').get(name);
+      if (!da) { sql('INSERT INTO subjects(name, short) VALUES(?, ?)').run(name, kuerzel); erg.faecher.neu++; }
+      else if (kuerzel !== null && kuerzel !== da.short && !da.from_untis) {
+        sql('UPDATE subjects SET short = ? WHERE id = ?').run(kuerzel, da.id); erg.faecher.geaendert++;
+      } else erg.faecher.schon_da++;
+    });
+    for (const [k, table] of [['lehrer', 'teachers'], ['raeume', 'rooms']])
+      teile[k].forEach((x, i) => {
+        const name = txt(x?.name, 40);
+        if (!name) return erg.fehler.push(`${k}[${i}]: Name fehlt`);
+        if (sql(`SELECT 1 FROM ${table} WHERE name = ?`).get(name)) erg[k].schon_da++;
+        else { sql(`INSERT INTO ${table}(name) VALUES(?)`).run(name); erg[k].neu++; }
+      });
+    teile.kurse.forEach((c, i) => {
+      const id = txt(c?.id, 48), titel = txt(c?.titel, 120);
+      if (!id || !titel) return erg.fehler.push(`kurse[${i}]: id und titel nötig`);
+      if (istReserviert(id)) return erg.uebersprungen.push(id);
+      const da = sql('SELECT id, title, subject_id, teacher_id, from_untis FROM courses WHERE id = ?').get(id);
+      if (da?.from_untis) return erg.uebersprungen.push(da.id);
+      // Nur was im JSON steht, wird gesetzt - fehlt "fach", bleibt das bisherige.
+      const fach = c && 'fach' in c ? idVon('subjects', 'faecher', txt(c.fach, 40)) : da?.subject_id ?? null;
+      const lehrer = c && 'lehrer' in c ? idVon('teachers', 'lehrer', txt(c.lehrer, 40)) : da?.teacher_id ?? null;
+      if (!da) {
+        sql('INSERT INTO courses(id, title, subject_id, teacher_id) VALUES(?, ?, ?, ?)').run(id, titel, fach, lehrer);
+        erg.kurse.neu++;
+      } else if (da.title !== titel || da.subject_id !== fach || da.teacher_id !== lehrer) {
+        sql('UPDATE courses SET title = ?, subject_id = ?, teacher_id = ? WHERE id = ?').run(titel, fach, lehrer, da.id);
+        erg.kurse.geaendert++;
+      } else erg.kurse.schon_da++;
+    });
+  });
+  res.json(erg);
+});
 
 // Validierung je Entitaet einmal, damit POST und PUT nicht auseinanderlaufen.
 const dayArgs = b => {
@@ -2563,6 +2635,41 @@ app.get('/api/untis/texte', auth, bremse('untislogin', 10), async (req, res) => 
   }
 });
 
+/**
+ * Was liefert WebUntis an Nachrichten? Ein Bericht zum Mitschicken, mit dem eigenen Zugang wie der
+ * Texte-Bericht. Aus dem persoenlichen Postfach nur Status und Anzahl - nie Inhalte, nie Namen.
+ */
+app.get('/api/untis/nachrichten-bericht', auth, admin, bremse('untislogin', 10), async (req, res) => {
+  const schule = schuleVon(req.user.id);
+  const konto = db.prepare('SELECT * FROM untis_accounts WHERE user_id = ?').get(req.user.id);
+  if (schule.quelle !== 'untis' || !konto || !untisKey())
+    return res.status(400).json({ error: 'Für den Bericht brauchst du selbst einen WebUntis-Zugang' });
+  const zeilen = [`Schule: ${schule.server} / ${schule.school}`];
+  try {
+    const sitzung = await untisAnmelden(schule.server, schule.school,
+      konto.username, zugangsPasswort(konto, sitzungsSchluessel(req)), konto.auth_typ);
+    try {
+      const heute = new Date().toISOString().slice(0, 10);
+      for (let i = 0; i < 7; i++) {
+        const tag = addDays(heute, i);
+        const r = await tagesNachrichten(sitzung, tag).then(x => `${x.nachrichten.length} Nachricht(en)`
+          + (x.rssUrl ? ', meldet RSS-Adresse' : ''), err => `Fehler: ${err.message}`);
+        zeilen.push(`Nachrichten zum Tag ${tag}: ${r}`);
+      }
+      zeilen.push(`Token (Bearer) nötig: ${sitzung.bearer ? 'ja, wurde geholt' : sitzung.bearer === null ? 'angefragt, keiner ausgegeben' : 'nein'}`);
+      const post = await untisRest(sitzung, '/WebUntis/api/rest/view/v1/messages')
+        .then(x => `${(x?.incomingMessages ?? x?.messages ?? []).length ?? 0} im Posteingang`, err => `Fehler: ${err.message}`);
+      zeilen.push(`Persönliches Postfach: ${post}`);
+    } finally { await logout(sitzung); }
+  } catch (err) {
+    zeilen.push(`Anmeldung: ${kurzerFehler(err)}`);
+  }
+  zeilen.push(`RSS-Adresse: ${schule.rss_url || '(keine)'}`);
+  if (schule.rss_url) zeilen.push(`RSS: ${await feedHolen(schule).then(n => `${n} Einträge`, err => `Fehler: ${err.message}`)}`);
+  zeilen.push(`In der App gespeichert: ${db.prepare('SELECT count(*) n FROM nachrichten WHERE school_id = ?').get(schule.id).n} Nachrichten`);
+  res.json({ bericht: zeilen.join('\n') });
+});
+
 app.get('/api/untis/schools', auth, bremse('schulsuche', 20), async (req, res) => {
   if (!untisKey()) return res.status(400).json({ error: untisStatus().hinweis });
   try { res.json(await schulenSuchen(req.query.q)); }
@@ -2654,6 +2761,7 @@ export function stundenSchreiben({ userId, schule, perioden, stunden, von, bis, 
     FROM untis_lessons WHERE user_id = ?`).all(userId)
     .map(r => [`${r.date}|${r.period_id}`, r]));
   const neueLage = [];
+  const widerrufe = [];   // Ausfall/Vertretung, die zurueckgenommen wurden
 
   db.exec('BEGIN');
   try {
@@ -2749,6 +2857,9 @@ export function stundenSchreiben({ userId, schule, perioden, stunden, von, bis, 
           // Fuer "wer hat dann auch frei": der Slot, um den es geht.
           periodId: p.id,
           ohneLehrer: x.status === 'irregular' && !x.teacher };
+        // War sie ausgefallen oder vertreten und ist es nicht mehr: zuruecknehmen, was dazu wartet.
+        if (alt?.status && alt.status !== 'regular' && alt.status !== x.status)
+          widerrufe.push({ ...gemeinsam, altStatus: alt.status, neuStatus: x.status });
         if (x.status !== 'regular' && alt?.status !== x.status) {
           neueLage.push({ ...gemeinsam, status: x.status });
         } else {
@@ -2775,6 +2886,27 @@ export function stundenSchreiben({ userId, schule, perioden, stunden, von, bis, 
   // gescheiterten Abrufs kurz fehlt und dann wiederkommt, galt sonst jedes Mal als neu.
   const schonGemeldet = sql(`SELECT 1 FROM notifications WHERE user_id = ? AND ref = ?
     AND created_at > datetime('now', '-14 days') LIMIT 1`);
+
+  // Zurueckgenommen: was zum alten Zustand noch wartet (Vorlauf, "gesammelt"), geht nicht mehr
+  // hinaus - vorher kam "faellt aus" eine Woche spaeter trotzdem. Schon Zugestelltes bleibt,
+  // wird aber als widerrufen markiert: sonst schluckte die Sperre oben den naechsten echten
+  // Ausfall derselben Stunde. Und wer "faellt aus" schon bekommen hat, erfaehrt, dass sie doch
+  // stattfindet. Verglichen wird per substr statt LIKE - "_" kommt in Kurs-IDs vor.
+  for (const w of widerrufe) {
+    const praefix = `lage:${w.datum}|${w.periodId}|${w.kurs}|${w.altStatus}|`;
+    const offen = sql(`SELECT id, delivered_at FROM notifications WHERE user_id = ? AND substr(ref, 1, ?) = ?
+      AND substr(ref, -11) <> '|widerrufen'`).all(userId, praefix.length, praefix);
+    if (!offen.length) continue;
+    sql('DELETE FROM notifications WHERE user_id = ? AND substr(ref, 1, ?) = ? AND delivered_at IS NULL')
+      .run(userId, praefix.length, praefix);
+    sql(`UPDATE notifications SET ref = ref || '|widerrufen' WHERE user_id = ? AND substr(ref, 1, ?) = ?
+      AND substr(ref, -11) <> '|widerrufen'`).run(userId, praefix.length, praefix);
+    // Eine Vertretung statt des Ausfalls hat ihre eigene Meldung - "findet doch statt" waere falsch.
+    if (w.altStatus === 'cancelled' && w.neuStatus !== 'irregular' && offen.some(o => o.delivered_at))
+      benachrichtige(userId, 'ausfall', `${w.fach} findet doch statt`, `${tagKurz(w.datum)}, ${w.nr}. Stunde`,
+        '/', { datum: w.datum, zeit: w.start }, `lage:${w.datum}|${w.periodId}|${w.kurs}|wieder|${Date.now()}`);
+  }
+
   for (const a of neueLage.slice(0, 10)) {
     // Der Kurs gehoert hinein: sonst schluckte die Sperre den Ausfall des zweiten Kurses im Slot.
     const ref = `lage:${a.datum}|${a.periodId}|${a.kurs}|${a.status ?? 'aenderung'}|${a.aenderung ?? ''}|${a.info ?? ''}`;
@@ -4127,6 +4259,8 @@ app.get('/api/widget', auth, bremse('widget', 30), (req, res) => {
       return { nr: p.nr, start_time: p.start_time, end_time: p.end_time,
         kurz: kurz(pref?.short || e.subject_short || e.id), name: kurz(pref?.name || e.title),
         raum: kurz(e.room), lehrer: kurz(e.teacher), status: e.status, info: kurz(e.info ?? null),
+        // Regulaerer Raum/Lehrer, damit das Widget "348 → 112" zeigen kann ('' = gewechselt, woher unbekannt).
+        raum_alt: kurz(e.room_regulaer ?? null), lehrer_alt: kurz(e.teacher_regulaer ?? null),
         farbe: pref?.color ?? null };
     })
     .sort((a, b) => a.nr - b.nr);
@@ -4452,8 +4586,19 @@ app.post('/api/absences', auth, (req, res) => {
   const vonRoh = Number(req.body?.von_stunde) || null, bisRoh = Number(req.body?.bis_stunde) || null;
   const vonStd = vonRoh ?? (bisRoh ? 1 : null);
   const bisStd = bisRoh ?? (vonRoh ? (letzte ?? vonRoh) : null);
-  if (vonStd && bisStd < vonStd)
+  if (dates.length === 1 && vonStd && bisStd < vonStd)
     return res.status(400).json({ error: 'Die letzte Stunde liegt vor der ersten' });
+  // Ueber mehrere Tage gilt "ab" am ERSTEN und "bis" am LETZTEN Tag, dazwischen der ganze Tag -
+  // "Mo ab der 5. bis Di zur 11." Vorher galten beide Stunden an jedem Tag: wer Montag ab der
+  // fuenften krank war, war es Dienstag auch erst ab der fuenften.
+  const stundenAm = i => {
+    if (dates.length === 1) return [vonStd, bisStd];
+    const erster = i === 0, letzter = i === dates.length - 1;
+    const von = erster && vonRoh ? vonRoh : null;
+    const bis = letzter && bisRoh ? bisRoh : null;
+    if (!von && !bis) return [null, null];           // ganzer Tag
+    return [von ?? 1, bis ?? (letzte ?? von)];
+  };
 
   // Der Grund ist eine Notiz fuer einen selbst - Freunde sehen ihn nur mit dem Haken.
   const grund = String(req.body?.grund ?? '').trim().slice(0, 120) || null;
@@ -4462,8 +4607,8 @@ app.post('/api/absences', auth, (req, res) => {
     VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, date)
     DO UPDATE SET von_stunde = excluded.von_stunde, bis_stunde = excluded.bis_stunde,
       grund = excluded.grund, grund_sichtbar = excluded.grund_sichtbar`);
-  for (const d of dates) ins.run(req.user.id, d, vonStd, bisStd, grund, sichtbar);
-  res.json({ dates, von: vonStd, bis: bisStd, grund, grund_sichtbar: sichtbar === 1 });
+  dates.forEach((d, i) => ins.run(req.user.id, d, ...stundenAm(i), grund, sichtbar));
+  res.json({ dates, von: vonStd, bis: bisStd, mehrtaegig: dates.length > 1, grund, grund_sichtbar: sichtbar === 1 });
 });
 
 app.delete('/api/absences/:date', auth, (req, res) => {

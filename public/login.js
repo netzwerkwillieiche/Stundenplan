@@ -137,7 +137,11 @@ export async function enter() {
   $('#app').hidden = false;
   scrollHinweis($('header nav'));
   paintMe();
-  state.target = state.me.id;
+  // Wer gerade den Plan eines Freundes angesehen hat, bleibt nach dem Neuladen dort (nur in diesem
+  // Tab). Ist die Freundschaft weg, faellt loadPlan von selbst auf den eigenen zurueck.
+  let gemerkt = null;
+  try { gemerkt = Number(sessionStorage.getItem(`planZiel:${state.me.id}`)) || null; } catch { /* Privatmodus */ }
+  state.target = gemerkt ?? state.me.id;
   state.week = null;
   state.friends = null; // [] ist truthy - ohne Reset behaelt ein Userwechsel die alte Freundesliste
   [state.courses, state.rooms] = await Promise.all([

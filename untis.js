@@ -661,13 +661,38 @@ export async function raster(sitzung) {
  * Wie Fach und Lehrer daran haengen, ist nicht dokumentiert; lessonId entspricht der lsnumber
  * aus dem Stundenplan, darueber laesst sich der Kurs zuordnen.
  */
-async function rest(sitzung, pfad) {
-  const res = await fetch(sitzung.host + pfad, {
-    headers: { cookie: sitzung.cookie, 'x-requested-with': 'XMLHttpRequest' },
+/**
+ * Ein Aufruf der REST-Schnittstelle. Neuere WebUntis-Instanzen wollen dort neben dem Cookie einen
+ * Bearer-Token (wie ihre eigene Weboberflaeche) und antworten sonst mit 401/403 - genau daran
+ * scheiterten z. B. die "Nachrichten zum Tag", still. Dann wird EINMAL je Sitzung ein Token geholt
+ * und die Anfrage wiederholt. Der Token bleibt im Speicher dieser Sitzung, nirgends sonst.
+ */
+export async function rest(sitzung, pfad) {
+  const ruf = () => fetch(sitzung.host + pfad, {
+    headers: { cookie: sitzung.cookie, 'x-requested-with': 'XMLHttpRequest',
+      ...(sitzung.bearer && { authorization: `Bearer ${sitzung.bearer}` }) },
     signal: AbortSignal.timeout(RPC_TIMEOUT),
   }).catch(() => { throw new Error('WebUntis ist nicht erreichbar'); });
+  let res = await ruf();
+  if ((res.status === 401 || res.status === 403) && sitzung.bearer === undefined) {
+    sitzung.bearer = await bearerHolen(sitzung);
+    if (sitzung.bearer) res = await ruf();
+  }
   if (!res.ok) throw new Error(`WebUntis antwortet mit ${res.status}`);
   return res.json().catch(() => null);
+}
+
+/** Der Token der Weboberflaeche - oder null, wenn die Instanz keinen ausgibt. */
+async function bearerHolen(sitzung) {
+  try {
+    const res = await fetch(sitzung.host + '/WebUntis/api/token/new', {
+      headers: { cookie: sitzung.cookie, 'x-requested-with': 'XMLHttpRequest' },
+      signal: AbortSignal.timeout(RPC_TIMEOUT),
+    });
+    const text = res.ok ? (await res.text()).trim().replace(/^"|"$/g, '') : '';
+    // Ein JWT besteht aus drei Base64-Teilen - alles andere (eine HTML-Seite) ist kein Token.
+    return /^[\w-]+\.[\w-]+\.[\w-]+$/.test(text) ? text : null;
+  } catch { return null; }
 }
 
 export async function hausaufgaben(sitzung, vonIso, bisIso) {

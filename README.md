@@ -817,6 +817,53 @@ Am Rechner war rechts neben der Liste Platz — dort steht jetzt die Karte **„
 Mo 21.09.", Stundenbereich, Herkunft; Klick wechselt in den Kalender. Auf dem Handy steht die Karte
 unter der Liste.
 
+## Neu in 3.2.0
+
+**Fremder Plan bleibt beim Neuladen.** Wer den Plan eines Freundes ansieht und die Seite neu lädt,
+bleibt dort. Gemerkt wird das nur in diesem Tab (`sessionStorage`, `planZiel:<id>`). Ist die
+Freundschaft weg, fällt der Plan wie bisher per 403 auf den eigenen zurück.
+
+**Abmeldung über mehrere Tage.** „Ab“ gilt am ersten, „bis“ am letzten Tag, die Tage dazwischen
+ganz: Mo–Di mit „5.–11.“ heißt Montag ab der 5., Dienstag bis zur 11. Stunde. Bisher galten beide
+Stunden an jedem Tag. Bei einem einzelnen Tag bleibt alles wie gehabt.
+
+**„Fällt aus“ trotz Rücknahme.** Wird ein Ausfall (oder eine Vertretung) zurückgenommen, löscht der
+Abgleich die noch wartenden Meldungen dazu (Vorlauf, gesammelt). Schon zugestellte werden als
+widerrufen markiert, damit ein erneuter Ausfall wieder gemeldet wird. War ein Ausfall schon
+zugestellt und die Stunde findet doch statt, kommt „Fach findet doch statt“.
+
+**Raumplan als JSON.** Im Editor gibt es eine Zeile „JSON“:
+- **Herunterladen** speichert den Stand im Editor als `raumplan.json`.
+- **Datei laden …** und **Einfügen …** holen einen Plan in den Editor. Geprüft wird er wie beim
+  Speichern (`saeubern`). Was nicht passt, wird gekürzt, und der Hinweis sagt, wie viel. Rückgängig
+  geht, gespeichert ist erst mit „Speichern“.
+- **Anleitung für KI kopieren** kopiert Format, Regeln und den aktuellen Plan. Das gibt man einer
+  KI, die den Plan baut, und fügt das Ergebnis wieder ein.
+
+**Stammdaten per JSON** (Admin › Stammdaten › „Import (JSON)“). Viele Fächer, Lehrer, Räume und
+Kurse auf einmal über `POST /api/stammdaten`:
+```json
+{ "faecher": [{ "name": "Mathematik", "kuerzel": "MA" }],
+  "lehrer":  [{ "name": "Frau Müller" }],
+  "raeume":  [{ "name": "A213" }],
+  "kurse":   [{ "id": "MA-GK1", "titel": "Mathe GK 1", "fach": "Mathematik", "lehrer": "Frau Müller" }] }
+```
+- Nichts steht doppelt: Namen werden ohne Rücksicht auf Groß/Klein und Leerzeichen am Rand erkannt,
+  Kurse über die ID. Wer schon da ist, zählt als „schon da“.
+- Ein anderes Kürzel ändert das Fach. Bei einer bekannten Kurs-ID werden Titel, Fach und Lehrer
+  gesetzt; fehlt `fach` oder `lehrer`, bleibt der bisherige Wert. Fach und Lehrer eines Kurses
+  werden bei Bedarf mit angelegt.
+- Gelöscht wird nie etwas. Kurse aus WebUntis und die eingebauten Einträge werden übersprungen.
+- Alles in einer Transaktion, höchstens 2000 Einträge je Liste, nur für Admins. 8000 Einträge
+  brauchen rund 30 ms.
+
+**Nachrichten aus WebUntis.** Neuere WebUntis-Instanzen wollen für `/WebUntis/api/…` neben dem
+Cookie einen Bearer-Token. Antwortet WebUntis mit 401/403, holt die App einmal je Sitzung einen
+Token und wiederholt die Anfrage. Davon profitieren auch Lehrstoff und Hausaufgaben. Für den Fall,
+dass trotzdem nichts ankommt, hat die Admin-Karte „Nachrichten der Schule“ den Knopf **„Bericht:
+Was liefert WebUntis?“**. Er zeigt je Tag die Anzahl der Nachrichten, ob ein Token nötig war, den
+RSS-Feed und aus dem Postfach nur die Anzahl, nie Inhalte.
+
 ## Neu in 3.1.0
 
 **Prüfung statt Ausfall.** Reicht eine Klausur in eine Stunde hinein, deren eigentlicher Unterricht

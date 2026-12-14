@@ -286,6 +286,8 @@ async function loadPlan() {
   }
   state.week = data.week;
   if (state.target === state.me.id) cachePlan(data);
+  // Fuer das Neuladen: wessen Plan gerade offen ist (login.js holt ihn zurueck).
+  try { sessionStorage.setItem(`planZiel:${state.me.id}`, String(state.target)); } catch { /* Privatmodus */ }
   // Der Raumplan-Knopf: sobald die Schule einen hat (Admins immer, andere nach der Freigabe).
   raumplanLaden().then(r => { state.raumplanDa = !!r.plan; $('#raumplanKnopf').hidden = !r.plan; }).catch(() => {});
 
