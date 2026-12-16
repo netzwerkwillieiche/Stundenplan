@@ -5518,6 +5518,10 @@ test('Raumplan: Wegsuche ueber Etagen, Sperren, Treppenrichtung, Raeume nie als 
   const zweizeilig = rp.zeichnen(benannt, 2, null, { hervor: '305' });
   assert.ok(zweizeilig.includes('>305</text>') && zweizeilig.includes('&lt;Physik&gt;</text>') && !zweizeilig.includes('<Physik>'));
   assert.ok(zweizeilig.includes('stroke="#1e90ff"'), 'hervorgehoben auch ueber die Nummer');
+  // "WC Damen" bricht nur um, wenn es in eine Zeile nicht passt.
+  const wc = w => rp.zeichnen(rp.saeubern({ kachel: 14, etagen: [{ felder: [{ x: 0, y: 0, w, h: 8, art: 'raum', name: 'WC Damen' }] }] }), 0);
+  assert.ok(wc(3).includes('>WC</text>') && wc(3).includes('>Damen</text>'));
+  assert.ok(wc(8).includes('>WC Damen</text>'));
   // Reicht sie nur bis ins 1. OG, fehlt sie im 2. OG - kein Weg mehr.
   hoch.etagen[0].felder[2].hoch = 1;
   assert.equal(rp.weg(hoch, '101', '305'), null);

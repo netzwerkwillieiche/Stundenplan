@@ -352,7 +352,10 @@ export function zeichnen(plan, etageIndex, pfad = null, { start = '', ziel = '',
       : f.name || (f.art === 'raum' ? '' : a.name);
     // "213 Physik": die Nummer gross, die Bezeichnung klein darunter - wie auf dem Plan an der Wand.
     // Passt die Bezeichnung nicht ins Feld, faellt sie weg statt in den Nachbarraum zu ragen.
-    const zwei = f.art === 'raum' ? zerlegt(f.name) : null;
+    // "WC Damen" wird ebenso umgebrochen, wenn es in eine Zeile nicht passt.
+    const [erstes, ...rest] = f.name.split(/\s+/);
+    const eng = rest.length && f.name.length * 5.4 > f.w * k;
+    const zwei = f.art !== 'raum' ? null : zerlegt(f.name) ?? (eng ? { nummer: erstes, bezeichnung: rest.join(' ') } : null);
     if (zwei && f.w * k >= 18 && f.h * k >= 34) {
       const passt = (t, max) => Math.min(max, f.w * k / Math.max(3, t.length * .6));
       const klein = passt(zwei.bezeichnung, 11), mitte = (f.x + f.w / 2) * k, y = (f.y + f.h / 2) * k;
@@ -420,19 +423,121 @@ export function zeichnen(plan, etageIndex, pfad = null, { start = '', ziel = '',
 export const svgElement = text =>
   new DOMParser().parseFromString(text, 'image/svg+xml').documentElement;
 
+/** Ab so vielen Bildpunkten je Planeinheit ist die Schrift gut lesbar - kleiner faengt kein Plan an. */
+const LESBAR = .62, MAX_ZOOM = 3;
+
+/**
+ * Den Plan im Rahmen vergroessern und verschieben: zwei Finger, Mausrad, Doppeltipp und Knoepfe
+ * zoomen; ein Finger verschiebt (das normale Scrollen), am Rechner auch die gedrueckte Maus. Gezoomt
+ * wird ueber die Groesse des SVG, deshalb bleibt die Schrift scharf. Der Rahmen muss schon sichtbar
+ * sein. `start`: der stand() der vorigen Etage oder { p } - sonst oben links. `nurStrg`: das Mausrad
+ * zoomt nur mit Strg - fuer die Karten untereinander, durch die man mit dem Rad scrollen will.
+ */
+function lupe(rahmen, svg, start = null, nurStrg = false) {
+  const [x0, y0, breite, hoehe] = svg.getAttribute('viewBox').split(' ').map(Number);
+  let z = 1, beruehrt = false;
+  svg.style.width = svg.style.height = '0';        // sonst misst ganz() die Scrollbalken des noch riesigen Plans mit
+  const ganz = () => (rahmen.clientWidth - 1) / breite;   // -1: clientWidth ist gerundet
+  const mitte = () => { const r = rahmen.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const unter = ([cx, cy]) => {
+    const r = svg.getBoundingClientRect();
+    return { x: x0 + (cx - r.left) / z, y: y0 + (cy - r.top) / z };
+  };
+  // Auf `neu` zoomen und dabei den Planpunkt `p` an die Stelle `wo` im Fenster legen.
+  const zeige = (neu, p, wo = mitte()) => {
+    z = Math.min(Math.max(neu, ganz()), Math.max(MAX_ZOOM, ganz()));
+    svg.style.width = `${breite * z}px`; svg.style.height = `${hoehe * z}px`;
+    const r = svg.getBoundingClientRect();
+    rahmen.scrollLeft += r.left + (p.x - x0) * z - wo[0];
+    rahmen.scrollTop += r.top + (p.y - y0) * z - wo[1];
+  };
+  const stufe = (faktor, wo = mitte()) => { beruehrt = true; zeige(z * faktor, unter(wo), wo); };
+
+  const finger = e => {
+    const [a, b] = e.touches;
+    return { weite: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1,
+      wo: [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2] };
+  };
+  let griff = null, maus = null;
+  svg.addEventListener('touchstart', e => {
+    beruehrt = true;
+    griff = null;
+    if (e.touches.length === 2) { const f = finger(e); griff = { weite: f.weite, z, p: unter(f.wo) }; }
+  }, { passive: true });
+  svg.addEventListener('touchmove', e => {
+    if (!griff || e.touches.length !== 2) return;
+    if (e.cancelable) e.preventDefault();
+    const f = finger(e);
+    zeige(griff.z * f.weite / griff.weite, griff.p, f.wo);
+  }, { passive: false });
+  svg.addEventListener('touchend', () => { griff = null; }, { passive: true });
+  svg.addEventListener('wheel', e => {
+    if (!e.deltaY || e.shiftKey || (nurStrg && !e.ctrlKey)) return;
+    const vorher = z;
+    // Firefox zaehlt in Zeilen statt in Bildpunkten. Ein Ruck zoomt um hoechstens das Anderthalbfache.
+    const weit = Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 33 : 1)));
+    stufe(Math.exp(-weit / 300), [e.clientX, e.clientY]);
+    // Am Anschlag (ganz draussen) scrollt das Fenster weiter, statt haengen zu bleiben. Mit Strg nie:
+    // sonst zoomte der Browser die ganze Seite.
+    if (z !== vorher || e.ctrlKey) e.preventDefault();
+  }, { passive: false });
+  svg.addEventListener('dblclick', e => {
+    const wo = [e.clientX, e.clientY];
+    if (z < Math.max(1.2, ganz() * 1.5)) stufe(2, wo); else zeige(ganz(), unter(wo), wo);
+  });
+  svg.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button) return;
+    beruehrt = true; maus = [e.clientX, e.clientY];
+    svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!maus) return;
+    rahmen.scrollLeft -= e.clientX - maus[0]; rahmen.scrollTop -= e.clientY - maus[1];
+    maus = [e.clientX, e.clientY];
+  });
+  for (const ende of ['pointerup', 'pointercancel']) svg.addEventListener(ende, () => { maus = null; });
+
+  // Passt der Plan fast lesbar hinein, dann ganz hinein - ein paar Punkte Scrollen nerven nur.
+  // Zweimal, denn erst mit dem Plan darin bekommt das Fenster womoeglich einen Scrollbalken und der
+  // Rahmen wird schmaler.
+  let anfang;
+  for (let i = 0; i < 2; i++) {
+    anfang = ganz() * 1.15 >= LESBAR ? ganz() : LESBAR;
+    const ecke = rahmen.getBoundingClientRect();
+    if (start?.p) zeige(start.ganz ? ganz() : start.z ?? anfang, start.p);
+    else zeige(anfang, { x: x0, y: y0 }, [ecke.left, ecke.top]);
+  }
+  return {
+    stufe,
+    stand: () => ({ z, ganz: z <= ganz() * 1.03, p: unter(mitte()) }),
+    /** Zu einem Punkt springen, mindestens in lesbarer Groesse. */
+    hin: p => zeige(Math.max(z, anfang), p),
+    /** Dem Laeufer folgen, bis jemand selbst zoomt oder schiebt. */
+    folge: p => {
+      if (beruehrt) return;
+      rahmen.scrollLeft = (p.x - x0) * z - rahmen.clientWidth / 2;
+      rahmen.scrollTop = (p.y - y0) * z - rahmen.clientHeight / 2;
+    },
+  };
+}
+
+/** Die Knoepfe − und + zu einer Lupe; `hole` liefert die gerade gezeigte. */
+const zoomKnoepfe = hole => h('div', { className: 'rp-zoom' }, ...[['−', 'Verkleinern', 1 / 1.5], ['+', 'Vergrößern', 1.5]]
+  .map(([textContent, title, faktor]) => h('button', { type: 'button', textContent, title, onclick: () => hole()?.stufe(faktor) })));
+
 /** Die Etappen als Karten untereinander: Etage, was zu tun ist, und der Ausschnitt des Plans. */
 function etappenKarten(plan, pfad, start, ziel) {
   const liste = etappen(plan, pfad), teile = ausschnitte(plan, liste), k = plan.kachel;
   return liste.map((e, i) => {
     const svg = svgElement(zeichnen(plan, e.etage, e.pfad, { start, ziel })), a = teile[i];
     svg.setAttribute('viewBox', `${a.x * k} ${a.y * k} ${a.w * k} ${a.h * k}`);
-    svg.setAttribute('width', '100%');
-    svg.removeAttribute('height');
-    const karte = h('section', { className: 'rp-etappe' },
+    const bild = h('div', { className: 'rp-etappe-bild' }, svg), eintrag = { svg, bild, stueck: e.stueck };
+    eintrag.karte = h('section', { className: 'rp-etappe' },
       h('div', { className: 'rp-etappe-kopf' }, h('span', { className: 'rp-nr', textContent: String(i + 1) }),
-        h('strong', { textContent: plan.etagen[e.etage].name }), h('span', { className: 'muted', textContent: e.text })),
-      h('div', { className: 'rp-etappe-bild' }, svg));
-    return { karte, svg, stueck: e.stueck };
+        h('div', {}, h('strong', { textContent: plan.etagen[e.etage].name }), ' ', h('span', { className: 'muted', textContent: e.text })),
+        zoomKnoepfe(() => eintrag.lupe)),
+      bild);
+    return eintrag;
   });
 }
 
@@ -446,7 +551,7 @@ function ablaufen(karten, k, lebt) {
   const ns = 'http://www.w3.org/2000/svg', PAUSE = 700;
   const kacheln = karten.reduce((n, x) => n + x.stueck.length, 0);
   const jeKachel = Math.min(Math.max(kacheln * 60, 2500), 7000) / kacheln;
-  const szenen = karten.map(({ karte, svg, stueck }) => {
+  const szenen = karten.map(({ karte, svg, stueck, lupe: blick }) => {
     const linie = svg.querySelector('.rp-weg'), n = Math.max(1, stueck.length - 1);
     linie.setAttribute('pathLength', n);
     linie.setAttribute('stroke-dasharray', `${n} ${n + 1}`);
@@ -459,8 +564,10 @@ function ablaufen(karten, k, lebt) {
     }
     const stelle = t => {
       const s = t * (stueck.length - 1), i = Math.floor(s), a = stueck[i], b = stueck[i + 1] ?? a;
-      laeufer.setAttribute('transform', `translate(${(a.x + (b.x - a.x) * (s - i) + .5) * k} ${(a.y + (b.y - a.y) * (s - i) + .5) * k})`);
+      const x = (a.x + (b.x - a.x) * (s - i) + .5) * k, y = (a.y + (b.y - a.y) * (s - i) + .5) * k;
+      laeufer.setAttribute('transform', `translate(${x} ${y})`);
       linie.setAttribute('stroke-dashoffset', n * (1 - t));
+      blick.folge({ x, y });
     };
     stelle(0);
     linie.setAttribute('visibility', 'hidden');   // sonst stuende am Anfang schon ein runder Punkt
@@ -515,13 +622,21 @@ export async function raumplanFenster({ start = '', ziel = '' } = {}) {
     f.setAttribute('list', 'rpRaeume');
     return f;
   };
-  const suche = feld('Raum suchen …');
+  const suche = feld('Raum suchen');
   suche.type = 'search';
   const von = feld('Start (Raum)', start), nach = feld('Ziel (Raum)', ziel);
   const tabs = h('div', { className: 'reiter rp-etagen' });
-  const flaeche = h('div', { className: 'raumplan-flaeche' });
+  const flaeche = h('div', { className: 'raumplan-flaeche lupe' });
+  let blick = null;                                // die Lupe der gezeigten Etage
+  const zoom = zoomKnoepfe(() => blick);
   const hinweis = h('p', { className: 'muted small' });
-  const nochmal = h('button', { type: 'button', className: 'tiny ghost', textContent: '▶ Nochmal abspielen', onclick: () => male() });
+  const nochmal = h('button', { type: 'button', className: 'tiny ghost', textContent: '▶ Nochmal', onclick: () => male() });
+  // Grossansicht: nur noch Etagen und Plan, ueber den ganzen Bildschirm.
+  dlg.classList.remove('vollbild');
+  const gross = h('button', { type: 'button', className: 'tiny ghost', textContent: '⛶ Großansicht', onclick: () => {
+    gross.textContent = dlg.classList.toggle('vollbild') ? '⛶ Verkleinern' : '⛶ Großansicht';
+    male();
+  } });
   // Der Reiter "Weg" (WEG) zeigt die Etappen untereinander, die anderen je eine ganze Etage.
   const WEG = -1;
   let etage = 0, pfad = null, lauf = 0;
@@ -535,14 +650,23 @@ export async function raumplanFenster({ start = '', ziel = '' } = {}) {
       onclick: () => { etage = i; male(); },
     })));
     nochmal.hidden = etage !== WEG;
+    zoom.hidden = etage === WEG;
+    const vorher = blick?.stand(), k = plan.kachel;
+    blick = null;
     flaeche.classList.toggle('etappen', etage === WEG);
     if (etage === WEG) {
       const karten = etappenKarten(plan, pfad, von.value, nach.value);
       flaeche.replaceChildren(...karten.map(x => x.karte));
-      return ablaufen(karten, plan.kachel, () => lauf === meiner && dlg.open);
+      for (const x of karten) x.lupe = lupe(x.bild, x.svg, { p: { x: (x.stueck[0].x + .5) * k, y: (x.stueck[0].y + .5) * k } }, true);
+      return ablaufen(karten, k, () => lauf === meiner && dlg.open);
     }
-    flaeche.replaceChildren(svgElement(zeichnen(plan, etage, pfad,
-      { start: von.value, ziel: nach.value, hervor: suche.value })));
+    const svg = svgElement(zeichnen(plan, etage, pfad, { start: von.value, ziel: nach.value, hervor: suche.value }));
+    flaeche.replaceChildren(svg);
+    // Beim Etagenwechsel bleibt der Ausschnitt; frisch geoeffnet beginnt er dort, wo der Weg ist.
+    const hier = pfad?.find(p => p.etage === etage);
+    blick = lupe(flaeche, svg, vorher ?? (hier ? { p: { x: (hier.x + .5) * k, y: (hier.y + .5) * k } } : null));
+    const treffer = plan.etagen[etage].felder.find(f => f.art === 'raum' && trifft(f.name, suche.value));
+    if (treffer) blick.hin({ x: (treffer.x + treffer.w / 2) * k, y: (treffer.y + treffer.h / 2) * k });
   };
   const rechne = () => {
     if (von.value.trim() && nach.value.trim()) {
@@ -563,7 +687,8 @@ export async function raumplanFenster({ start = '', ziel = '' } = {}) {
     h('h2', { textContent: 'Raumplan' }),
     h('div', { className: 'row rp-felder' }, suche, von, nach,
       h('button', { type: 'button', className: 'primary', textContent: 'Weg zeigen', onclick: rechne })),
-    tabs, h('div', { className: 'row rp-hinweis' }, hinweis, nochmal), flaeche, liste,
+    tabs, h('div', { className: 'row rp-hinweis' }, hinweis, nochmal, gross),
+    h('div', { className: 'rp-rahmen' }, flaeche, zoom), liste,
     h('div', { className: 'row end' },
       h('button', { className: 'ghost', textContent: 'Schließen', onclick: () => dlg.close() })));
   dlg.showModal();

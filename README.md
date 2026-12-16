@@ -817,6 +817,19 @@ Am Rechner war rechts neben der Liste Platz — dort steht jetzt die Karte **„
 Mo 21.09.", Stundenbereich, Herkunft; Klick wechselt in den Kalender. Auf dem Handy steht die Karte
 unter der Liste.
 
+## Neu in 3.3.2
+
+**Raumplan auf dem Handy lesbar, mit Zoom.** Der Plan wurde immer auf die Fensterbreite gequetscht, auf
+dem Handy war die Schrift dann rund 3 Bildpunkte hoch.
+- Er beginnt jetzt mindestens in lesbarer Größe (`LESBAR`) und lässt sich mit dem Finger schieben.
+- **Zoomen** (`lupe`): zwei Finger, Doppeltipp, die Knöpfe „+“ und „−“, am Rechner das Mausrad und
+  Ziehen mit der Maus. Gezoomt wird über die Größe des SVG, die Schrift bleibt scharf.
+- **„⛶ Großansicht“** legt Etagen und Plan über den ganzen Bildschirm.
+- Die Raumsuche springt zum gefundenen Raum, beim Etagenwechsel bleibt der Ausschnitt.
+- Die Karten im Reiter „Weg“ zoomen genauso (Mausrad mit Strg, ohne scrollt man durch die Karten), und
+  das Bild folgt dem Punkt, bis man selbst schiebt.
+- Namen wie „WC Damen“ brechen um, wenn sie nicht in ihr Feld passen.
+
 ## Neu in 3.3.1
 
 **Raumplan: keine Umwege über andere Etagen.** Für zwei Räume auf derselben Etage ging es manchmal
@@ -835,7 +848,7 @@ eine Treppe runter und wieder rauf.
 **„Weg“**. Er zeigt jede Etage des Wegs als Karte untereinander, in der Reihenfolge des Gehens
 (`etappen`), mit einer kurzen Anweisung wie „101 → Treppe Nord, dann hoch“.
 - Ein Punkt läuft die Linie entlang, an der Treppe geht es in der nächsten Karte weiter
-  (`ablaufen`, `requestAnimationFrame`). „▶ Nochmal abspielen“ startet neu.
+  (`ablaufen`, `requestAnimationFrame`). „▶ Nochmal“ startet neu.
 - Jede Karte zeigt nur den Ausschnitt um den Weg (`ausschnitte`), alle im selben Maßstab. So sind die
   Raumnummern auch auf dem Handy lesbar. Die ganzen Etagen stehen weiter in ihren Reitern.
 - Wer im System „Bewegung reduzieren“ eingestellt hat, sieht gleich den fertigen Weg.

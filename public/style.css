@@ -1352,19 +1352,44 @@ dialog.breit { width: min(64rem, calc(100vw - 2rem)); }
 .raumplan-flaeche.editor .raumplan-svg { max-width: none; cursor: crosshair; user-select: none; }
 /* Der Weg als Etappen untereinander: je Etage eine Karte mit dem Ausschnitt um den Weg. */
 .raumplan-flaeche.etappen { max-height: none; overflow: visible; border: 0; background: none; display: grid; gap: .8rem; }
-.rp-hinweis { justify-content: space-between; align-items: center; min-height: 2rem; }
-.rp-hinweis p { margin: 0; }
+.rp-hinweis { align-items: center; gap: .3rem; }
+.rp-hinweis p { margin: 0 auto 0 0; }
+/* Zoomen: die Groesse des SVG setzt raumplan.js, der Rahmen scrollt. Zwei Finger gehoeren dem Plan,
+   einer bleibt das normale Scrollen. margin:auto mittet, ohne links etwas abzuschneiden. */
+.rp-rahmen { position: relative; }
+.raumplan-flaeche.lupe:not(.etappen), .rp-etappe-bild { display: flex; }
+.raumplan-flaeche.lupe:not(.etappen) { scrollbar-gutter: stable; }
+.lupe .raumplan-svg { flex: none; max-width: none; margin: auto; touch-action: pan-x pan-y; cursor: grab; user-select: none; -webkit-user-select: none; }
+.lupe .raumplan-svg:active { cursor: grabbing; }
+.rp-zoom { display: flex; gap: .35rem; }
+.rp-zoom[hidden] { display: none; }
+.rp-rahmen > .rp-zoom { position: absolute; right: .7rem; bottom: .7rem; flex-direction: column-reverse; }
+.rp-zoom button { display: grid; place-items: center; width: 2.6rem; height: 2.6rem; padding: 0; border-radius: 50%; border: 1px solid #0002; background: #1b2230e6; color: #fff; font-size: 1.4rem; line-height: 1; box-shadow: 0 2px 8px #0004; }
+.rp-etappe-kopf .rp-zoom { flex: none; }
+.rp-etappe-kopf .rp-zoom button { width: 2.1rem; height: 2.1rem; font-size: 1.15rem; box-shadow: none; }
+/* Grossansicht: Reiter und Plan ueber den ganzen Bildschirm. */
+#raumplanDlg.vollbild { position: fixed; inset: 0; width: auto; max-width: none; height: auto; max-height: none; margin: 0; border: 0; border-radius: 0;
+  padding: max(.5rem, env(safe-area-inset-top)) max(.6rem, env(safe-area-inset-right)) max(.6rem, env(safe-area-inset-bottom)) max(.6rem, env(safe-area-inset-left)); }
+#raumplanDlg.vollbild[open] { display: flex; flex-direction: column; }
+.vollbild > h2, .vollbild > .rp-felder, .vollbild > .row.end { display: none; }
+.vollbild > .rp-etagen { margin: 0 2.6rem 0 0; flex: none; }
+.vollbild > .rp-hinweis { margin: .4rem 0; flex: none; }
+.vollbild > .rp-rahmen { flex: 1; min-height: 0; }
+.vollbild .raumplan-flaeche { height: 100%; max-height: none; }
+.vollbild .raumplan-flaeche.etappen { overflow: auto; align-content: start; }
 .rp-etappe { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; transition: opacity .4s; scroll-margin: .8rem; }
 .rp-etappe.wartet { opacity: .4; }
-.rp-etappe-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .55rem; padding: .5rem .7rem; background: var(--bg-soft); }
-.rp-nr { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #e60000; color: #fff; font-size: .8rem; font-weight: 700; }
-.rp-etappe-bild { background: #fafafa; }
+.rp-etappe-kopf { display: flex; align-items: center; gap: .55rem; padding: .5rem .7rem; background: var(--bg-soft); }
+.rp-etappe-kopf > div:not(.rp-zoom) { flex: 1; min-width: 0; line-height: 1.3; }
+.rp-nr { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #e60000; color: #fff; font-size: .8rem; font-weight: 700; }
+.rp-etappe-bild { background: #fafafa; overflow: auto; max-height: 65vh; }
 .rp-punkt { fill: #e60000; stroke: #fff; stroke-width: 3; }
 .rp-hof { fill: #e60000; opacity: .3; transform-box: fill-box; transform-origin: center; animation: rp-puls 1.1s ease-out infinite; }
 .rp-etappe.steigt .rp-treppe { animation: rp-blinken .35s ease-in-out 2 alternate; }
 @keyframes rp-puls { from { transform: scale(.5); opacity: .5; } to { transform: scale(1.5); opacity: 0; } }
 @keyframes rp-blinken { to { stroke-width: 10; } }
 .rp-felder input { flex: 1; min-width: 7rem; }
+@media (max-width: 40rem) { dialog:not(.vollbild) .raumplan-flaeche.lupe:not(.etappen) { max-height: 52vh; } }
 .rp-etagen { margin: .5rem 0; }
 .rp-werkzeuge { flex-wrap: wrap; gap: .4rem; align-items: center; margin: .5rem 0; }
 .rp-werkzeuge .art { padding: .2rem .5rem; border: 2px solid transparent; border-radius: var(--radius-sm); color: #222; cursor: pointer; font-size: .85rem; }
