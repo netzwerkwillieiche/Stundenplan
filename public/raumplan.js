@@ -107,14 +107,55 @@ export function etageVon(plan, raum) {
 }
 
 /**
- * Der Weg von Raum zu Raum: Breitensuche ueber (Etage, x, y).
+ * Was ein Weg ausser den Kacheln noch kostet - in Kacheln gerechnet. Gesucht wird der guenstigste,
+ * also der kuerzeste, den auch ein Mensch ginge:
+ * - etage: so teuer, dass die Etage nur gewechselt wird, wenn es sein muss. Als ein Wechsel nur so
+ *   viel kostete wie ein Schritt, ging es vom 2. OG ins 2. OG ueber das EG.
+ * - treppe: je neu betretener Treppe. Unterwegs umzusteigen muss sich lohnen.
+ * - quer: ueber eine Treppe hinweglaufen, ohne sie zu benutzen.
+ * - treppenhaus, fenster: vom Raum direkt auf die Treppe bzw. auf Hof oder Sportplatz. Die Tuer ist
+ *   fast immer am Flur - nur wo es keinen gibt, geht es so.
+ * - wand: direkt in den Nachbarraum. Nebeneinander heisst nicht, dass es eine Tuer dazwischen gibt;
+ *   ein Nebenraum ohne Flur bleibt so trotzdem erreichbar.
+ */
+const KOSTEN = { etage: 1000, treppe: 8, quer: 20, treppenhaus: 10, fenster: 40, wand: 200 };
+
+/** Kleinster zuerst - ein Binaerheap, mehr braucht die Wegsuche nicht. */
+function heap() {
+  const a = [];
+  return {
+    get leer() { return !a.length; },
+    rein(x) {
+      let i = a.push(x) - 1;
+      for (let v; i && a[v = (i - 1) >> 1].k > x.k; i = v) a[i] = a[v];
+      a[i] = x;
+    },
+    raus() {
+      const kopf = a[0], x = a.pop();
+      if (!a.length) return kopf;
+      let i = 0;
+      for (let c; (c = 2 * i + 1) < a.length; i = c) {
+        if (c + 1 < a.length && a[c + 1].k < a[c].k) c++;
+        if (a[c].k >= x.k) break;
+        a[i] = a[c];
+      }
+      a[i] = x;
+      return kopf;
+    },
+  };
+}
+
+/**
+ * Der Weg von Raum zu Raum: Dijkstra ueber (Etage, x, y) mit den KOSTEN oben.
  *
  * Begehbar sind Flur, Treppe, Freizeit, Hof und Sport; Raeume nur als Start oder Ziel - durch einen
  * Klassenraum laeuft niemand hindurch. Gesperrtes nie. Treppen gleichen Namens verbinden die
  * Etagen - immer zur naechsten Etage darueber und darunter, die diese Treppe hat, nicht quer
  * ueber alle: so geht der Weg EG → 1. OG → 2. OG, und ein Plan mit Treppe nur im EG und 2. OG
- * bleibt trotzdem verbunden. "nur hinein" heisst: von dieser Etage in die Treppe, aber nicht aus
- * ihr heraus auf diese Etage, "nur heraus" umgekehrt. Ergebnis: Liste { etage, x, y } - oder null.
+ * bleibt trotzdem verbunden. Man kommt dort an, wo man losgegangen ist: hat eine Treppe mehrere
+ * Felder (zwei Laeufe), im naechstgelegenen, und darin an derselben Stelle. "nur hinein" heisst: von
+ * dieser Etage in die Treppe, aber nicht aus ihr heraus auf diese Etage, "nur heraus" umgekehrt.
+ * Ergebnis: Liste { etage, x, y } - oder null.
  */
 export function weg(plan, startRaum, zielRaum) {
   const etagen = plan?.etagen ?? [];
@@ -124,37 +165,62 @@ export function weg(plan, startRaum, zielRaum) {
   const felder = etagen.map((et, e) => felderAuf(plan, e));
   const gitter = etagen.map((et, e) => rastern(et, felder[e]));
   // Einmal je Feld verglichen, nicht je Kachel.
-  const raeume = name => new Set(felder.flat().filter(f => f.art === 'raum' && trifft(f.name, name)));
+  const raeume = name => new Set(felder.flat().filter(f => f.art === 'raum' && !f.gesperrt && trifft(f.name, name)));
   const istStart = raeume(startRaum), istZiel = raeume(zielRaum);
-  const key = (e, x, y) => `${e}|${x}|${y}`;
-  // Start: alle Kacheln des Startraums, Ziel: alle des Zielraums.
-  const start = [], ziel = new Set();
-  etagen.forEach((et, e) => {
-    for (let y = 0; y < et.h; y++) for (let x = 0; x < et.b; x++) {
-      const f = gitter[e][y][x];
-      if (istStart.has(f) && !f.gesperrt) start.push({ e, x, y });
-      if (istZiel.has(f) && !f.gesperrt) ziel.add(key(e, x, y));
-    }
-  });
-  if (!start.length || !ziel.size) return null;
-  // Schon da - auch, wenn der eine "213" und der andere "213 Physik" schreibt.
-  const schonDa = start.find(c => ziel.has(key(c.e, c.x, c.y)));
-  if (schonDa) return [{ etage: schonDa.e, x: schonDa.x, y: schonDa.y }];
 
-  // Treppen je Name je Etage, fuer den Etagenwechsel.
-  const treppen = new Map();   // name -> [{ e, x, y, f }]
-  etagen.forEach((et, e) => {
-    for (const f of felder[e]) if (f.art === 'treppe' && f.name && !f.gesperrt)
-      for (let y = f.y; y < Math.min(et.h, f.y + f.h); y++) for (let x = f.x; x < Math.min(et.b, f.x + f.w); x++)
-        if (gitter[e][y][x] === f) (treppen.get(norm(f.name)) ?? treppen.set(norm(f.name), []).get(norm(f.name))).push({ e, x, y, f });
-  });
-  // Die naechste Etage ueber und unter e, auf der die Treppe steht.
-  const nachbarEtagen = (name, e) => {
-    const es = [...new Set((treppen.get(name) ?? []).map(t => t.e))];
-    const oben = es.filter(x => x > e), unten = es.filter(x => x < e);
-    return [oben.length ? Math.min(...oben) : -1, unten.length ? Math.max(...unten) : -1].filter(x => x >= 0);
+  // Jede Kachel hat zwei Zustaende: g = 1 heisst, man ist auf dieser Treppe gerade angekommen oder
+  // schon unterwegs - wer dann aussteigt, hat sie benutzt und ist nicht nur darueber gelaufen.
+  const basis = [];
+  let n = 0;
+  for (const et of etagen) { basis.push(n); n += et.b * et.h; }
+  const nummer = (e, x, y, g) => (basis[e] + y * etagen[e].b + x) * 2 + g;
+  const stelle = i => {
+    const t = i >> 1, e = basis.findLastIndex(b => b <= t), r = t - basis[e];
+    return { etage: e, x: r % etagen[e].b, y: Math.floor(r / etagen[e].b) };
   };
+  const kosten = new Float64Array(2 * n).fill(Infinity), vor = new Int32Array(2 * n).fill(-1);
+  const fertig = new Uint8Array(2 * n), offen = heap();
 
+  // Start: alle Kacheln des Startraums. Sichtbare Kacheln je Treppenfeld fuer den Etagenwechsel.
+  const treppen = new Map();   // name -> Map(Feld -> { e, kacheln })
+  let gibtZiel = false;
+  for (let e = 0; e < etagen.length; e++) for (let y = 0; y < etagen[e].h; y++) for (let x = 0; x < etagen[e].b; x++) {
+    const f = gitter[e][y][x];
+    if (!f) continue;
+    if (istZiel.has(f)) {
+      if (istStart.has(f)) return [{ etage: e, x, y }];   // schon da - auch "213" und "213 Physik"
+      gibtZiel = true;
+    }
+    if (istStart.has(f)) { const i = nummer(e, x, y, 0); kosten[i] = 0; offen.rein({ k: 0, i, e, x, y, g: 0 }); }
+    if (f.art === 'treppe' && f.name && !f.gesperrt) {
+      const name = norm(f.name);
+      if (!treppen.has(name)) treppen.set(name, new Map());
+      if (!treppen.get(name).has(f)) treppen.get(name).set(f, { e, kacheln: [] });
+      treppen.get(name).get(f).kacheln.push({ x, y });
+    }
+  }
+  if (!gibtZiel || offen.leer) return null;
+
+  /** Das Gegenstueck eines Treppenfelds auf der naechsten Etage oben und unten - einmal je Feld gesucht. */
+  const gegenstuecke = new Map();
+  const gegenstueck = (f, e) => {
+    if (!gegenstuecke.has(f)) {
+      const laeufe = [...(treppen.get(norm(f.name)) ?? [])];
+      const oben = Math.min(...laeufe.filter(([, t]) => t.e > e).map(([, t]) => t.e));
+      const unten = Math.max(...laeufe.filter(([, t]) => t.e < e).map(([, t]) => t.e));
+      const abstand = g => Math.hypot(g.x + g.w / 2 - f.x - f.w / 2, g.y + g.h / 2 - f.y - f.h / 2);
+      gegenstuecke.set(f, [oben, unten].filter(Number.isFinite).map(e2 =>
+        laeufe.filter(([, t]) => t.e === e2).reduce((a, b) => (abstand(b[0]) < abstand(a[0]) ? b : a))));
+    }
+    return gegenstuecke.get(f);
+  };
+  /** Wo man ankommt: an derselben Stelle im Feld, auch wenn es dort anders gross ist. */
+  const ankunft = (f, e, x, y) => gegenstueck(f, e).map(([g, t]) => {
+    const zx = Math.round(g.x + (x - f.x + .5) / f.w * g.w - .5), zy = Math.round(g.y + (y - f.y + .5) / f.h * g.h - .5);
+    if (gitter[t.e][zy]?.[zx] === g) return { e: t.e, x: zx, y: zy };
+    const fern = q => (q.x - zx) ** 2 + (q.y - zy) ** 2;   // dort verdeckt: die naechste sichtbare
+    return { e: t.e, ...t.kacheln.reduce((a, b) => (fern(b) < fern(a) ? b : a)) };
+  });
   const darfBetreten = (f, von) => {
     if (!f || f.gesperrt) return false;
     if (f.art === 'raum') return istZiel.has(f) || istStart.has(f);
@@ -162,38 +228,53 @@ export function weg(plan, startRaum, zielRaum) {
     return BEGEHBAR.has(f.art);
   };
   const darfVerlassen = (f, nach) => !(f?.art === 'treppe' && nach?.art !== 'treppe' && f.zugang === 'nur_rein');
+  const aufschlag = (a, b, g) => {
+    if (a.art === 'raum' && b.art === 'raum') return KOSTEN.wand;
+    const tuer = a.art === 'raum' ? b : b.art === 'raum' ? a : null;
+    return (a.art === 'treppe' && !g ? KOSTEN.quer : 0)
+      + (tuer?.art === 'treppe' ? KOSTEN.treppenhaus : tuer?.art === 'hof' || tuer?.art === 'sport' ? KOSTEN.fenster : 0);
+  };
 
-  const vor = new Map();
-  const queue = [];
-  for (const s of start) { vor.set(key(s.e, s.x, s.y), null); queue.push(s); }
-  let gefunden = null;
-  while (queue.length && !gefunden) {
-    const c = queue.shift();
+  let ende = -1;
+  while (!offen.leer) {
+    const c = offen.raus();
+    if (fertig[c.i]) continue;
+    fertig[c.i] = 1;
     const hier = gitter[c.e][c.y][c.x];
-    const nachbarn = [];
+    if (istZiel.has(hier)) { ende = c.i; break; }
+    const weiter = (e, x, y, g, preis) => {
+      const i = nummer(e, x, y, g), k = c.k + preis;
+      if (k >= kosten[i]) return;
+      kosten[i] = k; vor[i] = c.i;
+      offen.rein({ k, i, e, x, y, g });
+    };
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const x = c.x + dx, y = c.y + dy;
       if (x < 0 || y < 0 || x >= etagen[c.e].b || y >= etagen[c.e].h) continue;
       const f = gitter[c.e][y][x];
-      if (f === hier || (darfVerlassen(hier, f) && darfBetreten(f, hier))) nachbarn.push({ e: c.e, x, y });
+      if (f === hier) weiter(c.e, x, y, c.g, 1);
+      else if (darfVerlassen(hier, f) && darfBetreten(f, hier)) weiter(c.e, x, y, 0, 1 + aufschlag(hier, f, c.g));
     }
-    // Etagenwechsel: von einer Treppenkachel zur gleichnamigen auf der naechsten Etage darueber
-    // oder darunter.
-    if (hier?.art === 'treppe' && hier.name) {
-      const ziele = nachbarEtagen(norm(hier.name), c.e);
-      for (const t of treppen.get(norm(hier.name)) ?? []) if (ziele.includes(t.e)) nachbarn.push({ e: t.e, x: t.x, y: t.y });
-    }
-    for (const n of nachbarn) {
-      const k = key(n.e, n.x, n.y);
-      if (vor.has(k)) continue;
-      vor.set(k, c);
-      if (ziel.has(k)) { gefunden = n; break; }
-      queue.push(n);
-    }
+    if (hier.art === 'treppe' && hier.name)
+      for (const a of ankunft(hier, c.e, c.x, c.y))
+        weiter(a.e, a.x, a.y, 1, KOSTEN.etage * Math.abs(a.e - c.e) + (c.g ? 0 : KOSTEN.treppe));
   }
-  if (!gefunden) return null;
+  if (ende < 0) return null;
+  // Zurueck zum Start. Unter gleich kurzen Wegen den mit weniger Ecken: solange es geradeaus genauso
+  // guenstig ist, geradeaus - sonst liefe die Linie im Zickzack durch breite Flure.
+  const frei = f => !!f && !f.gesperrt && f.art !== 'treppe' && BEGEHBAR.has(f.art);
   const pfad = [];
-  for (let c = gefunden; c; c = vor.get(key(c.e, c.x, c.y))) pfad.push({ etage: c.e, x: c.x, y: c.y });
+  for (let i = ende, nach = null; i >= 0;) {
+    const p = stelle(i);
+    pfad.push(p);
+    let davor = vor[i];
+    if (nach?.etage === p.etage) {
+      const x = 2 * p.x - nach.x, y = 2 * p.y - nach.y, reihe = gitter[p.etage][y];
+      if (frei(gitter[p.etage][p.y][p.x]) && frei(reihe?.[x]) && kosten[nummer(p.etage, x, y, 0)] + 1 === kosten[i])
+        davor = nummer(p.etage, x, y, 0);
+    }
+    nach = p; i = davor;
+  }
   return pfad.reverse();
 }
 

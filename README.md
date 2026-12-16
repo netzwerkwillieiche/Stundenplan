@@ -817,6 +817,18 @@ Am Rechner war rechts neben der Liste Platz — dort steht jetzt die Karte **„
 Mo 21.09.", Stundenbereich, Herkunft; Klick wechselt in den Kalender. Auf dem Handy steht die Karte
 unter der Liste.
 
+## Neu in 3.3.1
+
+**Raumplan: keine Umwege über andere Etagen.** Für zwei Räume auf derselben Etage ging es manchmal
+eine Treppe runter und wieder rauf.
+- **Ursache:** Ein Etagenwechsel kostete so viel wie ein einzelner Schritt, und auf einer Treppe kam
+  man an jeder beliebigen Stelle an. Eine breite Treppe mit zwei Läufen war damit eine Abkürzung.
+- **Jetzt:** Die Wegsuche (`weg`) rechnet mit `KOSTEN` (Dijkstra statt Breitensuche). Die Etage wird
+  nur gewechselt, wenn es sein muss, und man kommt dort an, wo man losgegangen ist.
+- Unterwegs die Treppe zu wechseln muss sich lohnen. Über eine Treppe hinweg, vom Raum direkt ins
+  Treppenhaus, auf den Hof oder in den Nachbarraum geht es nur, wenn es keinen Flur gibt.
+- Unter gleich kurzen Wegen gewinnt der mit weniger Ecken.
+
 ## Neu in 3.3.0
 
 **Der Weg zum Raum, animiert.** Sobald der Raumplan einen Weg findet, öffnet sich der Reiter

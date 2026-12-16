@@ -7579,3 +7579,73 @@ test('WebUntis-REST: ohne Token 401, dann einmal Token holen und weiter', async 
   assert.equal(zwei.nachrichten.length, 1);
   assert.equal(tokens, 1, 'der Token wird je Sitzung nur einmal geholt');
 });
+
+// --- 3.3.1 -------------------------------------------------------------------------------------
+
+test('Raumplan: der Weg ist der, den auch ein Mensch ginge', async () => {
+  const rp = await import('./public/raumplan.js');
+  const feld = (art, name, x, y, w, h, extra) => ({ art, name, x, y, w, h, ...extra });
+  const R = (...a) => feld('raum', ...a), T = (...a) => feld('treppe', ...a), F = (...a) => feld('flur', '', ...a);
+  const bau = (...etagen) => rp.saeubern({ etagen: etagen.map((felder, i) => ({ name: `E${i}`, b: 60, h: 20, felder })) });
+  const etagen = w => w.map(p => p.etage).filter((e, i, a) => e !== a[i - 1]);
+  const treppen = (plan, w) => [...new Set(w.map(p => rp.rastern(plan.etagen[p.etage])[p.y][p.x]).filter(f => f.art === 'treppe').map(f => f.name))];
+
+  // Gemeldet: 2. OG → 2. OG ging ueber das EG. Die Freitreppe hat zwei Laeufe (links und rechts), und
+  // ueber die Etage darunter sprang man von einem zum anderen.
+  const laeufe = [F(0, 8, 60, 2), T('Frei', 2, 5, 4, 3), T('Frei', 54, 5, 4, 3), R('A', 0, 10, 3, 3), R('B', 57, 10, 3, 3)];
+  const frei = bau(laeufe, laeufe.map(f => ({ ...f, name: f.name && f.art === 'raum' ? f.name + '1' : f.name })));
+  const w1 = rp.weg(frei, 'A', 'B');
+  assert.deepEqual(etagen(w1), [0], 'gleiche Etage bleibt gleiche Etage');
+  assert.equal(w1.length, 58, 'und zwar auf dem kuerzesten Weg: 56 Kacheln Flur und je eine im Raum');
+  // Nach oben kommt man dort an, wo man losgeht - nicht am anderen Ende des Gebaeudes.
+  const w2 = rp.weg(frei, 'A', 'B1'), wechsel = w2.findIndex((p, i) => p.etage !== w2[i + 1]?.etage);
+  assert.deepEqual(etagen(w2), [0, 1]);
+  assert.ok(Math.abs(w2[wechsel].x - w2[wechsel + 1].x) <= 1 && Math.abs(w2[wechsel].y - w2[wechsel + 1].y) <= 1);
+
+  // Muss es sein, geht es doch ueber eine andere Etage: zwei Fluegel oben ohne Verbindung.
+  const fluegel = bau([F(0, 8, 60, 2), T('L', 10, 8, 2, 2), T('M', 50, 8, 2, 2)],
+    [F(0, 8, 20, 2), F(40, 8, 20, 2), T('L', 10, 8, 2, 2), T('M', 50, 8, 2, 2), R('A', 0, 10, 3, 3), R('B', 57, 10, 3, 3)]);
+  assert.deepEqual(etagen(rp.weg(fluegel, 'A', 'B')), [1, 0, 1]);
+
+  // Nur in die richtige Richtung, und ohne unterwegs fuer ein paar Schritte umzusteigen.
+  const turm = [F(0, 8, 60, 2), T('L', 10, 5, 3, 3), T('M', 16, 5, 3, 3)];
+  const hoch = bau(turm, [...turm, R('A', 0, 10, 3, 3)], turm, [...turm, R('B', 24, 10, 3, 3)]);
+  const w3 = rp.weg(hoch, 'A', 'B');
+  assert.deepEqual(etagen(w3), [1, 2, 3], 'nicht erst ins EG');
+  assert.equal(treppen(hoch, w3).length, 1, 'eine Treppe genuegt');
+  // Ist eine Treppe gesperrt, nimmt er die andere.
+  const zu = structuredClone(hoch);
+  for (const e of zu.etagen) for (const f of e.felder) if (f.name === 'L') f.gesperrt = 1;
+  assert.deepEqual(treppen(zu, rp.weg(zu, 'A', 'B')), ['M']);
+
+  // An einer Treppe mitten im Flur geht man vorbei - sperrt sie ihn ganz, geht es eben darueber.
+  const mitten = h => bau([F(0, 6, 60, 6), T('Mitte', 25, 6, 8, h), R('A', 0, 3, 3, 3), R('B', 57, 3, 3, 3)]);
+  assert.deepEqual(treppen(mitten(3), rp.weg(mitten(3), 'A', 'B')), []);
+  assert.deepEqual(treppen(mitten(6), rp.weg(mitten(6), 'A', 'B')), ['Mitte']);
+
+  // Die Tuer ist am Flur: nicht vom Raum ins Treppenhaus und nicht durchs Fenster auf den Hof ...
+  const tueren = bau([F(0, 8, 30, 2), T('T', 6, 5, 3, 3), feld('hof', 'Hof', 0, 14, 30, 4), F(28, 10, 2, 4), R('A', 3, 5, 3, 3),
+    R('B', 9, 5, 3, 3), R('C', 2, 10, 4, 4), R('D', 14, 10, 4, 4), R('Kiosk', 10, 18, 3, 2)]);
+  const ueber = (a, b) => [...new Set(rp.weg(tueren, a, b).map(p => rp.rastern(tueren.etagen[0])[p.y][p.x].art))];
+  assert.deepEqual(ueber('A', 'B'), ['raum', 'flur']);
+  assert.deepEqual(ueber('C', 'D'), ['raum', 'flur']);
+  // ... ausser es gibt keinen anderen Zugang.
+  assert.ok(rp.weg(tueren, 'A', 'Kiosk'));
+
+  // Nicht durch die Wand in den Nachbarraum, sondern ueber den Flur - ausser der Nebenraum hat keinen.
+  const wand = bau([F(0, 8, 30, 2), R('A', 3, 5, 3, 3), R('B', 6, 5, 3, 3), R('Nebenraum', 6, 2, 3, 3)]);
+  const arten = (a, b) => [...new Set(rp.weg(wand, a, b).map(p => rp.rastern(wand.etagen[0])[p.y][p.x].art))];
+  assert.deepEqual(arten('A', 'B'), ['raum', 'flur']);
+  assert.deepEqual(arten('B', 'Nebenraum'), ['raum']);
+
+  // In einem breiten Flur hoechstens zwei Ecken statt Zickzack.
+  const w4 = rp.weg(bau([F(0, 3, 40, 12), R('A', 0, 0, 3, 3), R('B', 36, 15, 3, 3)]), 'A', 'B');
+  const ecken = w4.filter((p, i) => i > 0 && i < w4.length - 1 && (w4[i + 1].x - p.x !== p.x - w4[i - 1].x)).length;
+  assert.ok(ecken <= 2, `${ecken} Ecken`);
+
+  // Mehrere Raeume gleichen Namens: der auf der eigenen Etage, nicht der naechste eine Treppe hoeher.
+  const wc = bau([F(0, 8, 60, 2), T('T', 4, 5, 3, 3), R('A', 0, 10, 3, 3), R('WC', 55, 10, 3, 3)],
+    [F(0, 8, 60, 2), T('T', 4, 5, 3, 3), R('WC', 4, 10, 3, 3)]);
+  assert.deepEqual(etagen(rp.weg(wc, 'A', 'WC')), [0]);
+  assert.equal(rp.weg(wc, 'A', 'gibtsnicht'), null);
+});
