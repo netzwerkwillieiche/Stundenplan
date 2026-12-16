@@ -817,6 +817,27 @@ Am Rechner war rechts neben der Liste Platz — dort steht jetzt die Karte **„
 Mo 21.09.", Stundenbereich, Herkunft; Klick wechselt in den Kalender. Auf dem Handy steht die Karte
 unter der Liste.
 
+## Neu in 3.3.0
+
+**Der Weg zum Raum, animiert.** Sobald der Raumplan einen Weg findet, öffnet sich der Reiter
+**„Weg“**. Er zeigt jede Etage des Wegs als Karte untereinander, in der Reihenfolge des Gehens
+(`etappen`), mit einer kurzen Anweisung wie „101 → Treppe Nord, dann hoch“.
+- Ein Punkt läuft die Linie entlang, an der Treppe geht es in der nächsten Karte weiter
+  (`ablaufen`, `requestAnimationFrame`). „▶ Nochmal abspielen“ startet neu.
+- Jede Karte zeigt nur den Ausschnitt um den Weg (`ausschnitte`), alle im selben Maßstab. So sind die
+  Raumnummern auch auf dem Handy lesbar. Die ganzen Etagen stehen weiter in ihren Reitern.
+- Wer im System „Bewegung reduzieren“ eingestellt hat, sieht gleich den fertigen Weg.
+
+**Weglinie rot und dicker.** Die benutzte Treppe ist rot umrandet, darunter steht in einer Zeile
+woher und wohin. Auf Etagen, durch die man nur hindurchläuft, lagen beide Hinweise übereinander.
+
+**Raumnummer mit Bezeichnung.** Ein Raum im Plan darf „213 Physik“ heißen. Im Stundenplan steht nur
+„213“, und das genügt: Es zählt der ganze Name, die Nummer davor oder die Bezeichnung dahinter
+(`trifft`). Auf der Karte steht die Nummer groß, die Bezeichnung klein darunter.
+
+**Abhängigkeiten.** `body-parser`, `proxy-addr` und `qs` (kommen mit Express) sind auf Versionen ohne
+die zuletzt gemeldeten Sicherheitslücken gehoben. Nach dem Einspielen einmal `npm install`.
+
 ## Neu in 3.2.0
 
 **Fremder Plan bleibt beim Neuladen.** Wer den Plan eines Freundes ansieht und die Seite neu lädt,

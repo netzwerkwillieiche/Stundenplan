@@ -5491,6 +5491,33 @@ test('Raumplan: Wegsuche ueber Etagen, Sperren, Treppenrichtung, Raeume nie als 
   assert.ok(w3, 'ein Weg ueber die durchgehende Treppe');
   assert.deepEqual([...new Set(w3.map(p => p.etage))], [0, 1, 2], 'Etage fuer Etage, nicht EG → 2. OG');
   assert.ok(rp.zeichnen(hoch, 1).includes('stroke-dasharray'), 'die Kopie ist gestrichelt');
+  // Im 1. OG laeuft man nur durch und bleibt auf der Treppe: ein Hinweis statt zwei uebereinander.
+  assert.ok(rp.zeichnen(hoch, 1, w3).includes('>von EG · ▲ 2. OG</text>'), 'woher und wohin in einer Zeile');
+  assert.ok(rp.zeichnen(hoch, 2, w3).includes('>von 1. OG</text>'));
+  // Die Etappen fuer die Karten untereinander: je Etage ein Stueck, zusammen genau der Weg.
+  const et = rp.etappen(hoch, w3);
+  assert.deepEqual(et.map(e => e.text), ['101 → Treppe T1, dann hoch', 'auf Treppe T1 weiter hoch', 'Treppe T1 → 305']);
+  assert.deepEqual(et.flatMap(e => e.stueck), w3);
+  assert.deepEqual(rp.etappen(hoch, rp.weg(hoch, '305', '101')).map(e => e.text)[0], '305 → Treppe T1, dann runter');
+  assert.deepEqual(rp.etappen(hoch, null), []);
+  // Jeder Ausschnitt zeigt sein Stueck ganz, und alle sind gleich breit (gleicher Massstab).
+  const aus = rp.ausschnitte(hoch, et);
+  assert.equal(new Set(aus.map(a => a.w)).size, 1);
+  et.forEach((e, i) => assert.ok(e.stueck.every(q => q.x >= aus[i].x && q.x < aus[i].x + aus[i].w
+    && q.y >= aus[i].y && q.y < aus[i].y + aus[i].h), `Etappe ${i + 1} liegt im Ausschnitt`));
+  // Im Stundenplan steht nur die Nummer, im Plan dahinter eine Bezeichnung: beides findet den Raum.
+  for (const [name, gesucht, soll] of [['213 Küche', '213', true], ['213 Küche', 'küche', true], ['213 Küche', ' 213 KÜCHE ', true],
+    ['213 Küche', '21', false], ['213', '213', true], ['213', '', false], ['A213 Physik', 'a213', true], ['115.1 DV 3', '115', false],
+    ['WC Damen', 'WC', false], ['Sporthalle 1', 'Sporthalle', false]])
+    assert.equal(rp.trifft(name, gesucht), soll, `"${gesucht}" in "${name}"`);
+  const benannt = structuredClone(hoch);
+  benannt.etagen[2].felder[1].name = '305 <Physik>';
+  assert.deepEqual(rp.weg(benannt, '101', '305'), w3, 'derselbe Weg wie ohne Bezeichnung');
+  assert.equal(rp.weg(benannt, '305', '305 <Physik>').length, 1, 'derselbe Raum');
+  assert.equal(rp.etageVon(benannt, '305'), 2);
+  const zweizeilig = rp.zeichnen(benannt, 2, null, { hervor: '305' });
+  assert.ok(zweizeilig.includes('>305</text>') && zweizeilig.includes('&lt;Physik&gt;</text>') && !zweizeilig.includes('<Physik>'));
+  assert.ok(zweizeilig.includes('stroke="#1e90ff"'), 'hervorgehoben auch ueber die Nummer');
   // Reicht sie nur bis ins 1. OG, fehlt sie im 2. OG - kein Weg mehr.
   hoch.etagen[0].felder[2].hoch = 1;
   assert.equal(rp.weg(hoch, '101', '305'), null);

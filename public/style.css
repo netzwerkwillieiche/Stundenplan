@@ -1350,6 +1350,20 @@ dialog.breit { width: min(64rem, calc(100vw - 2rem)); }
 }
 .raumplan-svg { display: block; max-width: 100%; height: auto; }
 .raumplan-flaeche.editor .raumplan-svg { max-width: none; cursor: crosshair; user-select: none; }
+/* Der Weg als Etappen untereinander: je Etage eine Karte mit dem Ausschnitt um den Weg. */
+.raumplan-flaeche.etappen { max-height: none; overflow: visible; border: 0; background: none; display: grid; gap: .8rem; }
+.rp-hinweis { justify-content: space-between; align-items: center; min-height: 2rem; }
+.rp-hinweis p { margin: 0; }
+.rp-etappe { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; transition: opacity .4s; scroll-margin: .8rem; }
+.rp-etappe.wartet { opacity: .4; }
+.rp-etappe-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .55rem; padding: .5rem .7rem; background: var(--bg-soft); }
+.rp-nr { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #e60000; color: #fff; font-size: .8rem; font-weight: 700; }
+.rp-etappe-bild { background: #fafafa; }
+.rp-punkt { fill: #e60000; stroke: #fff; stroke-width: 3; }
+.rp-hof { fill: #e60000; opacity: .3; transform-box: fill-box; transform-origin: center; animation: rp-puls 1.1s ease-out infinite; }
+.rp-etappe.steigt .rp-treppe { animation: rp-blinken .35s ease-in-out 2 alternate; }
+@keyframes rp-puls { from { transform: scale(.5); opacity: .5; } to { transform: scale(1.5); opacity: 0; } }
+@keyframes rp-blinken { to { stroke-width: 10; } }
 .rp-felder input { flex: 1; min-width: 7rem; }
 .rp-etagen { margin: .5rem 0; }
 .rp-werkzeuge { flex-wrap: wrap; gap: .4rem; align-items: center; margin: .5rem 0; }

@@ -642,7 +642,7 @@ const kiAnleitung = plan => [
   '- Etagen von unten nach oben (EG zuerst).',
   `- art ist eine von: ${Object.keys(ARTEN).join(', ')}. Kacheln ohne Feld sind Wand.`,
   '- Wege laufen nur über flur, treppe, freizeit, hof und sport – nie durch Räume. Jeder Raum muss an einen Flur grenzen.',
-  '- Räume (art "raum") brauchen einen name, genau wie sie im Stundenplan heißen, z. B. "A213".',
+  '- Räume (art "raum") brauchen einen name: vorn genau die Nummer aus dem Stundenplan, dahinter wahlweise eine Bezeichnung, z. B. "A213" oder "A213 Physik".',
   '- Treppen brauchen einen name: Treppen gleichen Namens verbinden die Etagen. "hoch": n lässt eine Treppe n Etagen nach oben weiterreichen.',
   `- zugang ist eine von: ${Object.keys(ZUGANG).join(', ')}. "gesperrt": 1 nimmt ein Feld aus der Wegsuche.`,
   '- Spätere Felder liegen über früheren.',
