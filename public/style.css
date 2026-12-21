@@ -1374,6 +1374,7 @@ dialog.breit { width: min(64rem, calc(100vw - 2rem)); }
 .vollbild > h2, .vollbild > .rp-felder, .vollbild > .row.end { display: none; }
 .vollbild > .rp-etagen { margin: 0 2.6rem 0 0; flex: none; }
 .vollbild > .rp-hinweis { margin: .4rem 0; flex: none; }
+.vollbild > .rp-wc-liste { flex: none; }
 .vollbild > .rp-rahmen { flex: 1; min-height: 0; }
 .vollbild .raumplan-flaeche { height: 100%; max-height: none; }
 .vollbild .raumplan-flaeche.etappen { overflow: auto; align-content: start; }
@@ -1386,6 +1387,16 @@ dialog.breit { width: min(64rem, calc(100vw - 2rem)); }
 .rp-punkt { fill: #e60000; stroke: #fff; stroke-width: 3; }
 .rp-hof { fill: #e60000; opacity: .3; transform-box: fill-box; transform-origin: center; animation: rp-puls 1.1s ease-out infinite; }
 .rp-etappe.steigt .rp-treppe { animation: rp-blinken .35s ease-in-out 2 alternate; }
+/* Ziel und Suchtreffer: der Rahmen pulsiert wie der Punkt am Ziel. */
+.rp-welle { opacity: 0; animation: rp-welle 1.4s ease-out infinite; }
+@keyframes rp-welle { from { stroke-width: 4; opacity: .55; } to { stroke-width: 26; opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .rp-welle, .rp-hof { animation: none; } }
+.rp-erlaubnis { color: #c26a00; font-size: .82rem; }
+.rp-wc-liste { margin: .4rem 0 .8rem; padding: .6rem .8rem; border-radius: var(--radius-sm); background: var(--bg-soft); max-height: 45vh; overflow: auto; }
+.rp-wc-liste .list { margin: 0; }
+.rp-wcs li { flex-wrap: wrap; }
+.rp-wcs small { display: block; }
+.rp-wcs .zu strong { color: var(--danger); }
 @keyframes rp-puls { from { transform: scale(.5); opacity: .5; } to { transform: scale(1.5); opacity: 0; } }
 @keyframes rp-blinken { to { stroke-width: 10; } }
 .rp-felder input { flex: 1; min-width: 7rem; }

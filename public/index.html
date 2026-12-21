@@ -384,6 +384,25 @@
         </label>
       </div>
 
+      <div class="card" data-gruppe="ansicht" id="raumplanKarte" hidden>
+        <h3>Raumplan</h3>
+        <label class="field">Mein Pausenraum
+          <input id="pausenraum" list="pausenraumOrte" maxlength="60" placeholder="z. B. Mensa oder Schulhof" autocomplete="off">
+        </label>
+        <datalist id="pausenraumOrte"></datalist>
+        <p class="muted small">Nach einer großen Pause (ab 15 Minuten) oder einer Freistunde beginnt der Weg zur
+          nächsten Stunde hier. Leer: im Raum der Stunde davor. Zur ersten Stunde geht es immer ab dem Eingang.</p>
+        <label class="field">Mein WC
+          <select id="wcWahl">
+            <option value="">Noch nicht gewählt</option>
+            <option value="damen">Damen</option>
+            <option value="herren">Herren</option>
+            <option value="egal">Ist mir egal</option>
+          </select>
+        </label>
+        <p class="muted small">Für „Nächstes WC“ in jeder Stunde und die Suche nach „WC“. Beides siehst nur du.</p>
+      </div>
+
       <div class="card" data-gruppe="ansicht">
         <h3>Fenster &amp; Meldungen</h3>
         <label class="check">

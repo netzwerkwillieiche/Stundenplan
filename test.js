@@ -5517,11 +5517,12 @@ test('Raumplan: Wegsuche ueber Etagen, Sperren, Treppenrichtung, Raeume nie als 
   assert.equal(rp.etageVon(benannt, '305'), 2);
   const zweizeilig = rp.zeichnen(benannt, 2, null, { hervor: '305' });
   assert.ok(zweizeilig.includes('>305</text>') && zweizeilig.includes('&lt;Physik&gt;</text>') && !zweizeilig.includes('<Physik>'));
-  assert.ok(zweizeilig.includes('stroke="#1e90ff"'), 'hervorgehoben auch ueber die Nummer');
-  // "WC Damen" bricht nur um, wenn es in eine Zeile nicht passt.
-  const wc = w => rp.zeichnen(rp.saeubern({ kachel: 14, etagen: [{ felder: [{ x: 0, y: 0, w, h: 8, art: 'raum', name: 'WC Damen' }] }] }), 0);
-  assert.ok(wc(3).includes('>WC</text>') && wc(3).includes('>Damen</text>'));
-  assert.ok(wc(8).includes('>WC Damen</text>'));
+  assert.ok(zweizeilig.includes('class="rp-markiert"') && zweizeilig.includes('class="rp-welle"'), 'hervorgehoben auch ueber die Nummer');
+  // "Große Aula" bricht nur um, wenn es in eine Zeile nicht passt. Unter einem WC steht die Etage.
+  const bild = (name, w) => rp.zeichnen(rp.saeubern({ kachel: 14, etagen: [{ name: '1. OG', felder: [{ x: 0, y: 0, w, h: 8, art: 'raum', name }] }] }), 0);
+  assert.ok(bild('Große Aula', 3).includes('>Große</text>') && bild('Große Aula', 3).includes('>Aula</text>'));
+  assert.ok(bild('Große Aula', 8).includes('>Große Aula</text>'));
+  assert.ok(bild('WC Damen', 8).includes('>WC Damen</text>') && bild('WC Damen', 8).includes('>1. OG</text>'));
   // Reicht sie nur bis ins 1. OG, fehlt sie im 2. OG - kein Weg mehr.
   hoch.etagen[0].felder[2].hoch = 1;
   assert.equal(rp.weg(hoch, '101', '305'), null);
@@ -7652,4 +7653,384 @@ test('Raumplan: der Weg ist der, den auch ein Mensch ginge', async () => {
     [F(0, 8, 60, 2), T('T', 4, 5, 3, 3), R('WC', 4, 10, 3, 3)]);
   assert.deepEqual(etagen(rp.weg(wc, 'A', 'WC')), [0]);
   assert.equal(rp.weg(wc, 'A', 'gibtsnicht'), null);
+});
+
+// --- 3.4.0: der Abgleich erholt sich von selbst ----------------------------------------------------
+
+/** Ein Konto an einer eigenen Schule, damit die Runden dieses Tests nur seine Konten treffen. */
+async function untisKonto(name, server, { eigen = false } = {}) {
+  const { db } = await import('./db.js');
+  const untis = await import('./untis.js');
+  const [c, id] = await register(name);
+  db.prepare("INSERT OR IGNORE INTO schools(server, school, name, created_at) VALUES(?, 'gym-x', ?, datetime('now'))")
+    .run(server, server);
+  db.prepare('UPDATE users SET school_id = (SELECT id FROM schools WHERE server = ?) WHERE id = ?').run(server, id);
+  db.prepare("INSERT INTO untis_accounts(user_id, username, secret, auth_typ) VALUES(?, ?, ?, 'password')")
+    .run(id, name, untis.verschluesseln('richtig'));
+  if (eigen) assert.equal((await c('POST', '/api/me/zugang', { an: true, password: 'pw4tests' })).status, 200);
+  const zeile = () => ({ ...db.prepare('SELECT * FROM untis_accounts WHERE user_id = ?').get(id) });
+  return { c, id, zeile, minuten: () => Math.round((new Date(zeile().naechster_versuch + 'Z') - Date.now()) / 60_000) };
+}
+/** WebUntis nachgestellt: `wie(url, methode)` darf eine Antwort geben oder werfen, sonst geht alles gut. */
+function untisWie(wie) {
+  const stub = stubUntis({ raster: [{ day: 2, timeUnits: [{ name: '1', startTime: 800, endTime: 845 }] }], stunden: [] });
+  const gut = globalThis.fetch;
+  const rufe = [];
+  globalThis.fetch = async (url, opt) => {
+    if (!String(url).includes('webuntis.com')) return gut(url, opt);
+    const methode = opt?.body ? JSON.parse(opt.body).method : 'GET';
+    rufe.push(`${new URL(url).hostname} ${methode}`);
+    return (await wie(String(url), methode)) ?? gut(url, opt);
+  };
+  return { rufe, zurueck: () => stub.zurueck() };
+}
+const abgerissen = () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); };
+
+test('Abgleich: ein Aussetzer behebt sich selbst - ohne roten Fehler und ohne Knopfdruck', async t => {
+  const { db } = await import('./db.js');
+  const { abgleichRunde } = await import('./index.js');
+  // Andere Konten ruhen lassen, damit nur dieses dran ist.
+  db.prepare("UPDATE untis_accounts SET last_sync = datetime('now'), naechster_versuch = NULL").run();
+  const k = await untisKonto('aus-anna', 'aussetzer.webuntis.com');
+  let weg = true;
+  const u = untisWie(() => (weg ? abgerissen() : null));
+  t.after(() => u.zurueck());
+  const faellig = () => db.prepare("UPDATE untis_accounts SET naechster_versuch = datetime('now', '-1 seconds') WHERE user_id = ?").run(k.id);
+
+  // 1, 2, 5 und dann alle 10 Minuten.
+  await abgleichRunde();
+  for (const soll of [1, 2, 5, 10, 10]) {
+    assert.equal(k.zeile().last_error, null, 'kein Fehler, den der Nutzer beheben muesste');
+    assert.equal(k.minuten(), soll);
+    assert.equal(await abgleichRunde({ nurAussetzer: true }), 0, 'vorher passiert nichts');
+    faellig();
+    await abgleichRunde({ nurAussetzer: true });
+  }
+  assert.equal(k.zeile().aussetzer, 6);
+
+  // Im Profil steht es erst, wenn der letzte Stand ueber eine Stunde alt ist - und nie als Fehler.
+  const konto = async () => (await k.c('GET', '/api/untis/status')).body.konto;
+  db.prepare("UPDATE untis_accounts SET last_sync = datetime('now', '-20 minutes') WHERE user_id = ?").run(k.id);
+  assert.deepEqual([(await konto()).stoerung, (await konto()).last_error], [false, null]);
+  db.prepare("UPDATE untis_accounts SET last_sync = datetime('now', '-3 hours') WHERE user_id = ?").run(k.id);
+  assert.deepEqual([(await konto()).stoerung, (await konto()).last_error], [true, null]);
+  // Auch auf Knopfdruck ein beruhigender Satz statt "nicht erreichbar".
+  const druck = await k.c('POST', '/api/untis/sync');
+  assert.equal(druck.status, 502);
+  assert.match(druck.body.error, /versucht es von selbst weiter/);
+
+  // WebUntis ist wieder da: der naechste Takt raeumt alles auf.
+  weg = false;
+  faellig();
+  assert.equal(await abgleichRunde({ nurAussetzer: true }), 1);
+  const z = k.zeile();
+  assert.deepEqual([z.aussetzer, z.aussetzer_seit, z.naechster_versuch, z.last_error], [0, null, null, null]);
+  assert.ok(z.last_sync > new Date(Date.now() - 60_000).toISOString().slice(0, 19).replace('T', ' '));
+});
+
+test('Abgleich: reisst die Verbindung einmal ab, klappt der zweite Anlauf im selben Aufruf', async t => {
+  const { untisAbgleich } = await import('./index.js');
+  const k = await untisKonto('riss-rosa', 'riss.webuntis.com');
+  let n = 0;
+  const u = untisWie((url, m) => (m === 'authenticate' && !n++ ? abgerissen() : null));
+  t.after(() => u.zurueck());
+  await untisAbgleich(k.id);
+  assert.equal(u.rufe.filter(r => r.endsWith('authenticate')).length, 2);
+  assert.equal(k.zeile().aussetzer, 0);
+});
+
+test('Abgleich: Ueberlast und Wartungsseite sind Aussetzer, ein falsches Passwort nicht', async t => {
+  const { db } = await import('./db.js');
+  const { abgleichRunde } = await import('./index.js');
+  db.prepare("UPDATE untis_accounts SET last_sync = datetime('now'), naechster_versuch = NULL").run();
+  const k = await untisKonto('art-arne', 'arten.webuntis.com');
+  let antwort;
+  const u = untisWie((url, m) => (m === 'authenticate' ? antwort() : null));
+  t.after(() => u.zurueck());
+  const lauf = async a => {
+    antwort = a;
+    db.prepare('UPDATE untis_accounts SET last_error = NULL, last_error_at = NULL, naechster_versuch = NULL, aussetzer = 0, last_sync = NULL WHERE user_id = ?').run(k.id);
+    await abgleichRunde();
+    const z = k.zeile();
+    return [z.aussetzer, z.last_error];
+  };
+  assert.deepEqual(await lauf(() => new Response('', { status: 503 })), [1, null]);
+  assert.deepEqual(await lauf(() => new Response('', { status: 429 })), [1, null]);
+  assert.deepEqual(await lauf(() => new Response('<html>Wartung</html>', { status: 200 })), [1, null]);
+  const falsch = () => new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: -8504, message: 'bad credentials' } }));
+  assert.deepEqual(await lauf(falsch), [0, 'Benutzername, Passwort oder Schlüssel stimmt nicht. Bitte neu mit WebUntis verbinden.']);
+
+  // Bei falschem Passwort hoechstens stuendlich - auch, wenn jemand den Plan zehnmal oeffnet. Sonst
+  // sperrt WebUntis das Konto.
+  const vorher = u.rufe.length;
+  for (let i = 0; i < 10; i++) assert.equal((await k.c('GET', '/api/timetable')).status, 200);
+  await abgleichRunde();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(u.rufe.length, vorher, 'kein weiterer Anmeldeversuch');
+  db.prepare("UPDATE untis_accounts SET last_error_at = datetime('now', '-61 minutes') WHERE user_id = ?").run(k.id);
+  await k.c('GET', '/api/timetable');
+  await new Promise(r => setTimeout(r, 50));
+  assert.ok(u.rufe.length > vorher, 'nach einer Stunde wieder');
+});
+
+test('Abgleich: ist WebUntis weg, wartet der Rest der Schule - andere Schulen laufen weiter', async t => {
+  const { db } = await import('./db.js');
+  const { abgleichRunde } = await import('./index.js');
+  db.prepare("UPDATE untis_accounts SET last_sync = datetime('now'), naechster_versuch = NULL").run();
+  for (let i = 0; i < 6; i++) await untisKonto(`tot-${i}`, 'tot.webuntis.com');
+  const lebt = await untisKonto('lebt-lea', 'lebt.webuntis.com');
+  const u = untisWie(url => (url.includes('tot.') ? new Response('', { status: 503 }) : null));
+  t.after(() => u.zurueck());
+  // Zwei Laeufe zugleich: der zweite tut nichts.
+  const [a, b] = await Promise.all([abgleichRunde(), abgleichRunde()]);
+  assert.deepEqual([a, b], [4, 0], 'drei Fehlschlaege bei "tot", einmal "lebt"');
+  assert.equal(u.rufe.filter(r => r.startsWith('tot.')).length, 3);
+  assert.equal(lebt.zeile().aussetzer, 0);
+  assert.ok(lebt.zeile().last_sync);
+});
+
+test('Abgleich: mit dem eigenen Passwort verschluesselt geht auch WebUntis', async t => {
+  const { abgleichRunde } = await import('./index.js');
+  const k = await untisKonto('eigen-eva', 'eigen.webuntis.com', { eigen: true });
+  assert.match(k.zeile().secret, /^u1:/);
+  const u = untisWie(() => null);
+  t.after(() => u.zurueck());
+  // Der Server allein kann nicht - und versucht es auch nicht.
+  await abgleichRunde();
+  assert.equal(u.rufe.filter(r => r.startsWith('eigen.')).length, 0);
+  // Die Sitzung des Nutzers kann. Vorher scheiterte das bei WebUntis immer (bei IServ nie).
+  const r = await k.c('POST', '/api/untis/sync');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(k.zeile().last_sync);
+});
+
+// --- 3.4.0: Raumplan im Alltag -----------------------------------------------------------------------
+
+/** Kurzform fuer Testplaene: je Etage { felder, tueren }. */
+const planBau = async (...etagen) => {
+  const rp = await import('./public/raumplan.js');
+  const feld = (art, name, x, y, w, h, extra) => ({ art, name, x, y, w, h, ...extra });
+  return { rp, plan: rp.saeubern({ etagen: etagen.map((e, i) => ({ name: i ? `${i}. OG` : 'EG', b: 40, h: 20,
+    felder: e.felder.map(f => feld(...f)), tueren: e.tueren })) }) };
+};
+const artenAuf = (rp, plan, w) => [...new Set(w.map(p => { const f = rp.rastern(plan.etagen[p.etage])[p.y][p.x]; return f.name || f.art; }))];
+
+test('Raumplan-Orte: Hof und Sporthalle als Start und Ziel, WCs mit Etage', async () => {
+  const { rp, plan } = await planBau({ felder: [['flur', '', 0, 8, 40, 2], ['raum', '101 Physik', 0, 5, 4, 3], ['raum', 'Sporthalle', 34, 5, 4, 3],
+    ['hof', 'Schulhof', 30, 10, 10, 6], ['hof', 'Innenhof', 0, 10, 5, 5, { gesperrt: 1 }], ['raum', 'WC Damen', 10, 5, 3, 3], ['raum', 'WC LK', 14, 5, 3, 3],
+    ['raum', 'Eingang', 20, 10, 3, 3], ['treppe', 'T', 25, 5, 3, 3]] },
+  { felder: [['flur', '', 0, 8, 40, 2], ['raum', 'WC Damen', 10, 5, 3, 3], ['raum', 'WC Herren', 30, 5, 3, 3], ['treppe', 'T', 25, 5, 3, 3]] });
+  assert.deepEqual(rp.raumNamen(plan), ['101 Physik', 'Eingang', 'Schulhof', 'Sporthalle', 'WC Damen 1. OG', 'WC Damen EG', 'WC Herren 1. OG', 'WC LK EG']);
+  assert.ok(rp.weg(plan, 'Schulhof', '101') && rp.weg(plan, '101', 'schulhof'));
+  assert.equal(rp.weg(plan, 'Innenhof', '101'), null, 'gesperrt ist kein Ort');
+  assert.deepEqual(rp.wcOrte(plan).map(w => [w.ort, w.etage, w.art]), [['WC Damen EG', 0, 'damen'], ['WC LK EG', 0, 'lehrer'],
+    ['WC Damen 1. OG', 1, 'damen'], ['WC Herren 1. OG', 1, 'herren']]);
+  for (const [name, art] of [['WC', 'egal'], ['Toilette Jungen', 'herren'], ['WC Mädchen', 'damen'], ['WC H', 'egal'], ['Klosterraum', null], ['WCB 3', null], ['213', null]])
+    assert.equal(rp.wcArt(name), art, name);
+
+  // "WC" fuehrt nie zu den Lehrern, ein gesperrtes wird ausgelassen - ist alles zu, dann eben dorthin.
+  const ziel = (g, zu) => { const p = rp.weg(plan, '101', g, { zu: zu && new Set(zu) }).at(-1); return rp.ortName(plan.etagen[p.etage], rp.rastern(plan.etagen[p.etage])[p.y][p.x]); };
+  assert.equal(ziel('WC'), 'WC Damen EG');
+  assert.equal(ziel('WC Damen', ['WC Damen EG']), 'WC Damen 1. OG');
+  assert.equal(ziel('WC Damen', ['WC Damen EG', 'WC Damen 1. OG']), 'WC Damen EG');
+  assert.equal(ziel(f => rp.wcArt(f.name) === 'herren'), 'WC Herren 1. OG');
+
+  // Stunden: der Raum gilt, wenn der Plan ihn kennt - sonst ist Sport in der Sporthalle.
+  const ort = s => rp.ortDerStunde(plan, s);
+  assert.equal(ort({ subject: 'Sport', room: 'TH2' }), 'Sporthalle');
+  assert.equal(ort({ title: 'SP-GK1', room: null }), 'Sporthalle');
+  assert.equal(ort({ subject: 'Sport', room: '101' }), '101', 'Sporttheorie im Klassenraum');
+  assert.equal(ort({ subject: 'Spanisch', subject_short: 'SPA', room: 'X9' }), 'X9');
+  assert.equal(ort({ subject: 'Physik', room: 'X9, 101' }), '101', 'mehrere Raeume: der bekannte');
+  assert.ok(rp.weg(plan, 'Turnhalle', '101'), 'Turnhalle und Sporthalle sind dasselbe');
+});
+
+test('Raumplan: von wo man zu einer Stunde losgeht', async () => {
+  const { rp, plan } = await planBau({ felder: [['flur', '', 0, 8, 40, 2], ['raum', 'Eingang', 0, 5, 3, 3], ['raum', '101', 4, 5, 3, 3],
+    ['raum', '102', 8, 5, 3, 3], ['raum', '103', 12, 5, 3, 3], ['raum', 'Mensa', 16, 5, 3, 3], ['raum', 'Sporthalle', 20, 5, 3, 3]] });
+  const zeiten = [['08:00', '08:45'], ['08:45', '09:30'], ['09:50', '10:35'], ['10:40', '11:25'], ['11:25', '12:10']];
+  const start = (raeume, i, pause) => rp.wegStart(plan, zeiten.map(([von, bis], j) => ({ von, bis,
+    stunde: raeume[j] ? (typeof raeume[j] === 'string' ? { room: raeume[j] } : raeume[j]) : null })), i, pause);
+  assert.equal(start(['101', '102'], 0), 'Eingang', 'erste Stunde');
+  assert.equal(start([null, '102'], 1), 'Eingang', 'die 1. faellt aus oder ist frei: die 2. ist die erste');
+  assert.equal(start(['101', '102'], 1, 'Mensa'), '101', 'ohne Pause direkt aus dem Raum davor');
+  assert.equal(start(['101', '102', '103'], 2, 'Mensa'), 'Mensa', 'grosse Pause (20 Minuten)');
+  assert.equal(start(['101', '102', '103', '101'], 3, 'Mensa'), '103', 'kleine Pause (5 Minuten) zaehlt nicht');
+  assert.equal(start(['101', null, null, '103'], 3, 'Mensa'), 'Mensa', 'nach Freistunden');
+  assert.equal(start(['101', '102', '103'], 2, ''), '102', 'ohne Pausenraum wie bisher');
+  assert.equal(start(['101', '102', '103'], 2, 'Gibt es nicht mehr'), '102');
+  assert.equal(start(['101', '102', '103'], 2, 'Schulhof'), '102');
+  assert.equal(start([{ subject: 'Sport', room: 'TH' }, '102'], 1), 'Sporthalle');
+  assert.equal(start([null, null, null, '103', '103'], 4, 'Mensa'), 'Eingang', 'Doppelstunde: der Weg zu ihrem Anfang');
+  assert.equal(start(['101', '102', null, '103', '103'], 4, 'Mensa'), 'Mensa');
+});
+
+test('Raumplan: "nur mit Erlaubnis" - nur wenn noetig, und dann gestrichelt', async () => {
+  // Kurzer Flur am Sekretariat (Erlaubnis) und ein langer Umweg.
+  const felder = umweg => [['raum', 'A', 0, 8, 3, 3], ['flur', '', 3, 8, 5, 3], ['flur', 'Sekretariat', 8, 8, 10, 3, { gesperrt: 2 }],
+    ['flur', '', 18, 8, 5, 3], ['raum', 'B', 23, 8, 3, 3], ...(umweg ? [['flur', '', 3, 11, 2, 8], ['flur', '', 3, 17, 20, 2], ['flur', '', 21, 11, 2, 8]] : [])];
+  const mit = await planBau({ felder: felder(true) }), ohne = await planBau({ felder: felder(false) });
+  const { rp } = mit;
+  assert.ok(!artenAuf(rp, mit.plan, rp.weg(mit.plan, 'A', 'B')).includes('Sekretariat'), 'der Umweg gewinnt, auch wenn er laenger ist');
+  const w = rp.weg(ohne.plan, 'A', 'B');
+  assert.ok(artenAuf(rp, ohne.plan, w).includes('Sekretariat'), 'ohne Umweg geht es hindurch');
+  const [e] = rp.etappen(ohne.plan, w);
+  assert.equal(e.erlaubnis, true);
+  const ab = rp.abschnitte(ohne.plan, 0, e.stueck);
+  assert.deepEqual(ab.map(a => a.strich), [false, true, false]);
+  assert.deepEqual([ab[0].von, ab.at(-1).bis], [0, e.stueck.length - 1]);
+  assert.ok(ab.every((a, i) => !i || a.von === ab[i - 1].bis), 'ohne Luecke');
+  const svg = rp.zeichnen(ohne.plan, 0, w);
+  assert.equal(svg.match(/class="rp-weg"/g).length, 3);
+  assert.equal(svg.match(/class="rp-weg"[^>]*stroke-dasharray/g).length, 1);
+
+  // Ein Nebenraum als Durchgang (003 → 002): nur so erreichbar, also gestrichelt durch ihn hindurch.
+  const neben = await planBau({ felder: [['flur', '', 10, 0, 3, 20], ['raum', '003', 6, 5, 4, 3, { gesperrt: 2 }], ['raum', '002', 0, 3, 6, 8], ['raum', '010', 13, 5, 3, 3]] });
+  const n = rp.weg(neben.plan, '010', '002');
+  assert.deepEqual(artenAuf(rp, neben.plan, n), ['010', 'flur', '003', '002']);
+  assert.ok(rp.weg(neben.plan, '010', '003'), 'selbst ist er auch ein Ziel');
+  // Alte Plaene: gesperrt bleibt gesperrt, Unfug wird zu gesperrt.
+  const g = v => rp.saeubern({ etagen: [{ felder: [{ x: 0, y: 0, gesperrt: v }] }] }).etagen[0].felder[0].gesperrt;
+  assert.deepEqual([g(0), g(1), g(true), g(2), g('2'), g(7), g(undefined)], [0, 1, 1, 2, 2, 1, 0]);
+});
+
+test('Raumplan-Tueren: Raumtueren fuehren hinein, Zwischentueren teilen den Gang', async () => {
+  const felder = [['flur', '', 0, 8, 40, 3], ['raum', 'A', 0, 4, 10, 4], ['raum', 'B', 20, 4, 10, 4], ['raum', 'C', 30, 4, 5, 4]];
+  const { rp, plan: ohne } = await planBau({ felder });
+  const { plan } = await planBau({ felder, tueren: [{ x: 1, y: 8, r: 'h', l: 1 }, { x: 28, y: 8, r: 'h', l: 2 }] });
+  // Ohne Tueren die kuerzeste Stelle, mit Tuer geht es dort hinaus und hinein.
+  assert.equal(rp.weg(ohne, 'A', 'B').length, 14);
+  const w = rp.weg(plan, 'A', 'B');
+  assert.deepEqual([w[0], w.at(-1)], [{ etage: 0, x: 1, y: 7 }, { etage: 0, x: 28, y: 7 }]);
+  assert.equal(rp.weg(plan, 'A', 'C').at(-1).x, 30, 'C hat keine Tuer: wie bisher ueberall');
+  const gitter = rp.rastern(plan.etagen[0]);
+  assert.deepEqual(plan.etagen[0].tueren.map(t => rp.istRaumtuer(gitter, t)), [true, true]);
+
+  // Eine Tuer zwischen zwei Raeumen ist ein echter Durchgang.
+  const { plan: durch } = await planBau({ felder, tueren: [{ x: 30, y: 5, r: 'v', l: 1 }] });
+  assert.equal(rp.weg(durch, 'B', 'C').length, 2);
+
+  // Zwischentuer quer durch den Gang (3 Kacheln): offen egal, gesperrt dicht, mit Erlaubnis gestrichelt.
+  const zwischen = async gesperrt => (await planBau({ felder, tueren: [{ x: 15, y: 8, r: 'v', l: 3, gesperrt }] })).plan;
+  const offen = await zwischen(0), zu = await zwischen(1), erlaubt = await zwischen(2);
+  assert.equal(rp.istRaumtuer(rp.rastern(offen.etagen[0]), offen.etagen[0].tueren[0]), false);
+  assert.equal(rp.weg(offen, 'A', 'B').length, 14);
+  assert.equal(rp.weg(zu, 'A', 'B'), null);
+  const we = rp.weg(erlaubt, 'A', 'B');
+  assert.deepEqual(rp.abschnitte(erlaubt, 0, we).map(a => [a.strich, a.bis - a.von]), [[false, we.findIndex(p => p.x === 14) - 1], [true, 3], [false, we.length - 3 - we.findIndex(p => p.x === 14)]], 'die Tuer und je ein Schritt davor und danach');
+  assert.match(rp.zeichnen(erlaubt, 0, we), /data-tuer="0"/);
+  // Eine halbe Tuer (2 von 3 Kacheln) macht den Gang nicht dicht.
+  const { plan: halb } = await planBau({ felder, tueren: [{ x: 15, y: 8, r: 'v', l: 2, gesperrt: 1 }] });
+  assert.ok(rp.weg(halb, 'A', 'B').some(p => p.y === 10));
+
+  // Saeubern: am Rand, ausserhalb und zu lang.
+  const s = rp.saeubern({ etagen: [{ b: 10, h: 10, felder: [], tueren: [{ x: 0, y: 3, r: 'v' }, { x: 3, y: 0, r: 'h' }, { x: 12, y: 2, r: 'v' },
+    { x: 4, y: 8, r: 'v', l: 9 }, { x: '5', y: '5', r: 'x', l: 'viel', gesperrt: 2 }, null, 'Unfug'] }] }).etagen[0].tueren;
+  assert.deepEqual(s, [{ x: 4, y: 8, r: 'v', l: 2, gesperrt: 0 }, { x: 5, y: 5, r: 'v', l: 1, gesperrt: 2 }]);
+  assert.equal(rp.saeubern({ etagen: [{ felder: [], tueren: Array(900).fill({ x: 1, y: 1 }) }] }).etagen[0].tueren.length, 600);
+});
+
+test('WC-Meldungen: anlegen, lesen, aendern, loeschen - und wer das darf', async () => {
+  const { db, standardSchule } = await import('./db.js');
+  const { restAufraeumen } = await import('./index.js');
+  await standardSchuleSetzen();
+  const admin = await login('admin', 'geheim');
+  const [mia, miaId] = await register('wc-mia'), [ben] = await register('wc-ben'), [fremd, fremdId] = await register('wc-fremd');
+  db.prepare("INSERT OR IGNORE INTO schools(server, school, name, created_at) VALUES('wc-anders.webuntis.com', 'x', 'Andere', datetime('now'))").run();
+  db.prepare("UPDATE users SET school_id = (SELECT id FROM schools WHERE server = 'wc-anders.webuntis.com') WHERE id = ?").run(fremdId);
+  const plan = { etagen: [{ name: 'EG', b: 20, h: 10, felder: [{ x: 0, y: 0, w: 3, h: 3, art: 'raum', name: 'WC Damen' }, { x: 4, y: 0, w: 3, h: 3, art: 'raum', name: 'Aula' }] }] };
+  const setze = frei => admin('PUT', '/api/raumplan', { plan, frei });
+  const melde = (wer, gesperrt, ort = 'WC Damen EG') => wer('PUT', '/api/wc', { ort, gesperrt });
+  try {
+    // Nicht freigegeben: Nutzer sehen und melden nichts, der Admin schon.
+    assert.equal((await setze(false)).status, 200);
+    assert.equal((await melde(mia, true)).status, 404);
+    assert.equal((await melde(admin, true)).status, 200);
+    assert.deepEqual((await mia('GET', '/api/wc')).body, []);
+    await setze(true);
+    assert.equal((await mia('GET', '/api/wc')).body.length, 1);
+
+    // Anlegen und aendern: die letzte Meldung zaehlt, mit Name und Zeit.
+    const nach = await melde(mia, true);
+    assert.deepEqual(nach.body.map(m => [m.ort, m.gesperrt, m.user_id, m.von]), [['WC Damen EG', true, miaId, 'wc-mia']]);
+    assert.match(nach.body[0].created_at, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    assert.deepEqual((await ben('GET', '/api/wc')).body, nach.body, 'fuer alle an der Schule');
+    assert.deepEqual((await melde(ben, false)).body.map(m => [m.gesperrt, m.von]), [[false, 'wc-ben']]);
+    // Unfug.
+    for (const b of [{}, { ort: 'WC Damen EG' }, { ort: 'WC Damen EG', gesperrt: 1 }, { ort: 'Aula', gesperrt: true }, { ort: 'WC Damen', gesperrt: true },
+      { ort: "x' OR 1=1 --", gesperrt: true }, { ort: ['WC Damen EG'], gesperrt: true }])
+      assert.equal((await mia('PUT', '/api/wc', b)).status, 400, JSON.stringify(b));
+
+    // Eine fremde Schule sieht nichts und kann nichts.
+    assert.deepEqual((await fremd('GET', '/api/wc')).body, []);
+    assert.equal((await melde(fremd, true)).status, 404);
+    assert.equal((await fremd('DELETE', '/api/wc/WC%20Damen%20EG')).status, 404);
+    assert.equal((await client()('GET', '/api/wc')).status, 401);
+
+    // Zurueckziehen: die eigene, ein Admin jede.
+    assert.equal((await mia('DELETE', '/api/wc/WC%20Damen%20EG')).status, 403, 'gehoert Ben');
+    assert.deepEqual((await ben('DELETE', '/api/wc/WC%20Damen%20EG')).body, []);
+    assert.equal((await ben('DELETE', '/api/wc/WC%20Damen%20EG')).status, 404);
+    await melde(mia, true);
+    assert.equal((await admin('DELETE', '/api/wc/WC%20Damen%20EG')).status, 200);
+
+    // Ueber Nacht ist alles wieder offen, und das Aufraeumen nimmt die Zeile mit.
+    await melde(mia, true);
+    db.prepare("UPDATE wc_meldungen SET created_at = datetime('now', '-1 day')").run();
+    assert.deepEqual((await mia('GET', '/api/wc')).body, []);
+    const zahl = () => db.prepare('SELECT count(*) n FROM wc_meldungen').get().n;
+    assert.equal(zahl(), 1);
+    restAufraeumen();
+    assert.equal(zahl(), 0);
+
+    // Es gibt eine Bremse, und ein geloeschtes Konto nimmt seine Meldungen mit.
+    let letzter;
+    for (let i = 0; i < 25; i++) letzter = (await melde(ben, i % 2 === 0)).status;
+    assert.equal(letzter, 429);
+    db.prepare('UPDATE wc_meldungen SET user_id = ?').run(miaId);
+    assert.equal((await admin('DELETE', `/api/users/${miaId}`)).status, 200);
+    assert.equal(zahl(), 0);
+  } finally {
+    db.prepare('UPDATE schools SET raumplan = NULL, raumplan_frei = 0 WHERE id = ?').run(standardSchule().id);
+  }
+});
+
+test('Raumplan-Einstellungen: Pausenraum und WC speichern - nur fuer einen selbst sichtbar', async () => {
+  const [ina, inaId] = await register('ein-ina'), [uwe] = await register('ein-uwe');
+  const me = async () => { const { pausenraum, wc } = (await ina('GET', '/api/me')).body; return [pausenraum, wc]; };
+  assert.deepEqual(await me(), ['', '']);
+  assert.equal((await ina('PATCH', '/api/me', { pausenraum: '  Mensa ', wc: 'damen' })).status, 200);
+  assert.deepEqual(await me(), ['Mensa', 'damen']);
+  assert.equal((await ina('PATCH', '/api/me', { wc: 'egal' })).status, 200);
+  assert.deepEqual(await me(), ['Mensa', 'egal'], 'einzeln aendern');
+  for (const b of [{ wc: 'quatsch' }, { wc: 1 }, { pausenraum: 5 }, { pausenraum: ['x'] }]) assert.equal((await ina('PATCH', '/api/me', b)).status, 400, JSON.stringify(b));
+  await ina('PATCH', '/api/me', { pausenraum: 'x'.repeat(500) });
+  assert.equal((await me())[0].length, 60);
+  assert.equal((await ina('PATCH', '/api/me', { pausenraum: null, wc: '' })).status, 200);
+  assert.deepEqual(await me(), ['', ''], 'wieder leer');
+
+  // Freunde und Admins sehen beides nirgends.
+  await ina('PATCH', '/api/me', { pausenraum: 'Geheimort-7', wc: 'damen' });
+  await ina('POST', '/api/friends', { username: 'ein-uwe' });
+  await uwe('POST', `/api/friends/${inaId}/accept`);
+  const admin = await login('admin', 'geheim');
+  for (const [wer, pfad] of [[uwe, '/api/friends'], [uwe, `/api/timetable?user=${inaId}`], [uwe, '/api/users/search?q=ein-ina'], [admin, '/api/users']]) {
+    const text = JSON.stringify((await wer('GET', pfad)).body);
+    assert.doesNotMatch(text, /Geheimort-7|"wc":|"pausenraum":/, pfad);
+  }
+  const geaendert = await admin('PATCH', `/api/users/${inaId}`, { display_name: 'Ina' });
+  assert.equal(geaendert.status, 200);
+  assert.doesNotMatch(JSON.stringify(geaendert.body), /Geheimort-7|"wc":|"pausenraum":/, 'auch nicht, wer das Konto bearbeitet');
+});
+
+test('Raumplan-Tueren vorschlagen: jeder Raum am Flur bekommt eine, vorhandene bleiben', async () => {
+  const { rp, plan } = await planBau({ felder: [['flur', '', 0, 8, 40, 3], ['treppe', 'T', 12, 4, 3, 4], ['raum', 'A', 0, 4, 10, 4], ['raum', 'B', 15, 4, 6, 4],
+    ['raum', 'Nur Treppe', 12, 1, 3, 3], ['raum', 'Insel', 30, 0, 3, 3], ['raum', 'C', 22, 4, 4, 4]], tueren: [{ x: 23, y: 8, r: 'h', l: 2 }] });
+  const neu = rp.tuerenVorschlagen(plan, 0);
+  assert.deepEqual([...neu].sort((a, b) => a.y - b.y || a.x - b.x), [{ r: 'h', x: 13, y: 4, l: 1, gesperrt: 0 }, { r: 'h', x: 5, y: 8, l: 1, gesperrt: 0 }, { r: 'h', x: 18, y: 8, l: 1, gesperrt: 0 }],
+    'an der Treppe nur, wo es keinen Flur gibt; C hat schon eine, die Insel keinen Flur');
+  plan.etagen[0].tueren.push(...neu);
+  assert.deepEqual(rp.tuerenVorschlagen(plan, 0), []);
+  assert.deepEqual(rp.saeubern(plan).etagen[0].tueren.length, 4, 'alle gueltig');
+  for (const [a, b] of [['A', 'B'], ['B', 'C'], ['A', 'Nur Treppe']]) assert.ok(rp.weg(plan, a, b), `${a} → ${b}`);
 });

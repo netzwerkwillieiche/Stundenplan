@@ -5,7 +5,8 @@ import {
   scrollHinweis, setzeKinder, state, toast,
 } from './kern.js';
 import { infoDaten, vergissInfo } from './profil.js';
-import { ARTEN, GRENZEN, ZUGANG, leererPlan, raumNamen, raumplanLaden, saeubern, svgElement, weg, zeichnen }
+import { ARTEN, GRENZEN, SPERRE, ZUGANG, felderAuf, istRaumtuer, leererPlan, rastern, raumNamen, raumplanLaden, saeubern, svgElement,
+  tuerenVorschlagen, weg, zeichnen }
   from './raumplan.js';
 
 // --- Admin ------------------------------------------------------------------
@@ -384,10 +385,10 @@ function raumplanPanel(rooms) {
 
 function raumplanEditor(karte, planStart, freiStart, rooms) {
   let plan = saeubern(planStart);
-  let etage = 0, auswahl = -1, pfad = null;
-  const werkzeug = { art: 'raum', name: '', gesperrt: false, zugang: 'beide' };
+  let etage = 0, auswahl = -1, tuerWahl = -1, pfad = null;
+  const werkzeug = { art: 'raum', name: '', gesperrt: 0, zugang: 'beide' };   // art 'tuer': Tueren zeichnen
   const undo = [];
-  const merke = () => { undo.push(JSON.stringify(plan)); if (undo.length > 20) undo.shift(); auswahl = -1; };
+  const merke = () => { undo.push(JSON.stringify(plan)); if (undo.length > 20) undo.shift(); auswahl = tuerWahl = -1; };
   const et = () => plan.etagen[etage];
 
   const etagenLeiste = h('div', { className: 'row rp-etagen' });
@@ -403,6 +404,8 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
       ...(state.plan?.entries ?? []).map(e => e.room).filter(Boolean)]);
     raumListe.replaceChildren(...[...alle].sort().map(n => h('option', { value: n })));
   };
+  const sperrWahl = wert => h('select', { title: 'Darf man hier durch? „Nur mit Erlaubnis“ wird nur genommen, wenn es keinen anderen Weg gibt – und gestrichelt gezeichnet.' },
+    ...[0, 2, 1].map(k => h('option', { value: String(k), textContent: SPERRE[k], selected: k === wert })));
   const mitListe = f => { f.setAttribute('list', 'rpAdminRaeume'); return f; };
 
   function maleEtagen() {
@@ -411,13 +414,13 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
       ...plan.etagen.map((x, i) => h('button', {
         type: 'button', className: 'tiny ' + (i === etage ? 'primary' : 'ghost'), textContent: x.name,
         // Der getestete Weg bleibt beim Etagenwechsel stehen - er fuehrt ja gerade ueber Etagen.
-        onclick: () => { etage = i; auswahl = -1; male(); },
+        onclick: () => { etage = i; auswahl = tuerWahl = -1; male(); },
       })),
       plan.etagen.length < GRENZEN.etagen ? h('button', {
         type: 'button', className: 'tiny ghost', textContent: '+ Etage',
         onclick: () => {
           merke();
-          plan.etagen.push({ name: `Etage ${plan.etagen.length + 1}`, b: e.b, h: e.h, felder: [] });
+          plan.etagen.push({ name: `Etage ${plan.etagen.length + 1}`, b: e.b, h: e.h, felder: [], tueren: [] });
           etage = plan.etagen.length - 1; male();
         },
       }) : null);
@@ -451,8 +454,8 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
   function maleWerkzeuge() {
     const nameFeld = mitListe(h('input', { placeholder: 'Name (Raum, Treppe)', value: werkzeug.name, maxLength: 30 }));
     nameFeld.oninput = () => (werkzeug.name = nameFeld.value);
-    const gesperrt = h('input', { type: 'checkbox', checked: werkzeug.gesperrt });
-    gesperrt.onchange = () => (werkzeug.gesperrt = gesperrt.checked);
+    const gesperrt = sperrWahl(werkzeug.gesperrt), tuer = werkzeug.art === 'tuer';
+    gesperrt.onchange = () => (werkzeug.gesperrt = Number(gesperrt.value));
     const zugang = h('select', {}, ...Object.entries(ZUGANG).map(([k, t]) =>
       h('option', { value: k, textContent: t, selected: k === werkzeug.zugang })));
     zugang.onchange = () => (werkzeug.zugang = zugang.value);
@@ -466,22 +469,53 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
         b.style.background = a.farbe;
         return b;
       }),
-      nameFeld,
-      h('label', { className: 'check' }, gesperrt, ' gesperrt'),
+      (() => {
+        const b = h('button', { type: 'button', textContent: 'Tür', className: 'art' + (tuer ? ' aktiv' : ''),
+          title: 'Auf eine Wand klicken oder quer durch den Gang ziehen', onclick: () => { werkzeug.art = 'tuer'; maleWerkzeuge(); } });
+        b.style.background = '#e7d3bd';
+        return b;
+      })(),
+      tuer ? null : nameFeld, gesperrt,
       werkzeug.art === 'treppe' ? zugang : null,
+      tuer ? h('button', { type: 'button', className: 'tiny ghost', textContent: 'Türen vorschlagen',
+        title: 'Setzt jedem Raum dieser Etage ohne Tür eine an seine längste Flurseite', onclick: () => {
+          const neu = tuerenVorschlagen(plan, etage);
+          if (!neu.length) return toast('Auf dieser Etage hat schon jeder Raum am Flur eine Tür.', true);
+          merke(); et().tueren.push(...neu); pfad = null; male();
+          toast(`${neu.length} ${neu.length === 1 ? 'Tür' : 'Türen'} vorgeschlagen. Verschiebe, was nicht stimmt. Noch nicht gespeichert.`, true);
+        } }) : null,
+      tuer ? h('small', { className: 'muted', textContent: 'Klick auf eine Wand: Raumtür. Quer durch den Gang ziehen: Zwischentür. Klick auf eine Tür: ändern oder löschen.' }) : null,
       h('button', {
         type: 'button', className: 'tiny ghost', textContent: 'Rückgängig', disabled: !undo.length,
-        onclick: () => { if (undo.length) { plan = JSON.parse(undo.pop()); etage = Math.min(etage, plan.etagen.length - 1); auswahl = -1; male(); } },
+        onclick: () => { if (undo.length) { plan = JSON.parse(undo.pop()); etage = Math.min(etage, plan.etagen.length - 1); auswahl = tuerWahl = -1; male(); } },
       }));
   }
 
+  function maleTuerAuswahl(t) {
+    const nr = tuerWahl, raum = istRaumtuer(rastern(et(), felderAuf(plan, etage)), t);
+    const gesperrt = sperrWahl(t.gesperrt), laenge = h('input', { type: 'number', min: 1, max: 80, value: t.l, className: 'kurz', title: 'Breite in Kacheln' });
+    const aendern = neu => { merke(); Object.assign(et().tueren[nr], neu); plan = saeubern(plan); tuerWahl = nr; pfad = null; male(); };
+    gesperrt.onchange = () => aendern({ gesperrt: Number(gesperrt.value) });
+    laenge.onchange = () => aendern({ l: Number(laenge.value) || 1 });
+    // Entlang der Wand schieben: bei einer senkrechten Tuer hoch und runter, sonst links und rechts.
+    const achse = t.r === 'v' ? 'y' : 'x', schieben = d => aendern({ [achse]: Math.max(0, Math.min(t[achse] + d, et()[t.r === 'v' ? 'h' : 'b'] - t.l)) });
+    setzeKinder(auswahlBox, h('div', { className: 'row' },
+      h('strong', { textContent: raum ? 'Raumtür:' : 'Zwischentür:' }), gesperrt,
+      h('small', { className: 'muted', textContent: 'Breite:' }), laenge,
+      h('button', { type: 'button', className: 'tiny ghost', textContent: t.r === 'v' ? '▲' : '◀', title: 'verschieben', onclick: () => schieben(-1) }),
+      h('button', { type: 'button', className: 'tiny ghost', textContent: t.r === 'v' ? '▼' : '▶', title: 'verschieben', onclick: () => schieben(1) }),
+      h('button', { type: 'button', className: 'tiny ghost', textContent: 'Löschen (Entf)', onclick: () => tuerLoeschen(nr) })));
+  }
+  const tuerLoeschen = nr => { merke(); et().tueren.splice(nr, 1); pfad = null; male(); };
+
   function maleAuswahl() {
-    const f = et().felder[auswahl];
-    auswahlBox.hidden = !f;
+    const f = et().felder[auswahl], t = et().tueren[tuerWahl];
+    auswahlBox.hidden = !f && !t;
+    if (t) return maleTuerAuswahl(t);
     if (!f) return;
     const art = h('select', {}, ...Object.entries(ARTEN).map(([k, a]) => h('option', { value: k, textContent: a.name, selected: k === f.art })));
     const name = mitListe(h('input', { value: f.name, maxLength: 30, placeholder: 'Name' }));
-    const gesperrt = h('input', { type: 'checkbox', checked: !!f.gesperrt });
+    const gesperrt = sperrWahl(f.gesperrt);
     const zugang = h('select', {}, ...Object.entries(ZUGANG).map(([k, t]) => h('option', { value: k, textContent: t, selected: k === f.zugang })));
     // Bis wohin die Treppe reicht: eine der Etagen darueber (oder nur diese).
     const bis = h('select', { title: 'Die Treppe reicht bis zu dieser Etage' },
@@ -489,15 +523,14 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
         textContent: i ? `bis ${x.name}` : 'nur diese Etage' })));
     const aendern = () => {
       merke(); const g = et().felder[auswahlIndex];
-      Object.assign(g, { art: art.value, name: name.value.trim(), gesperrt: gesperrt.checked ? 1 : 0, zugang: zugang.value,
+      Object.assign(g, { art: art.value, name: name.value.trim(), gesperrt: Number(gesperrt.value), zugang: zugang.value,
         hoch: art.value === 'treppe' ? Number(bis.value) || 0 : 0 });
       auswahl = auswahlIndex; male();
     };
     const auswahlIndex = auswahl;
     art.onchange = name.onchange = gesperrt.onchange = zugang.onchange = bis.onchange = aendern;
     setzeKinder(auswahlBox, h('div', { className: 'row' },
-      h('strong', { textContent: 'Ausgewählt:' }), art, name,
-      h('label', { className: 'check' }, gesperrt, ' gesperrt'),
+      h('strong', { textContent: 'Ausgewählt:' }), art, name, gesperrt,
       f.art === 'treppe' ? zugang : null,
       f.art === 'treppe' && plan.etagen.length > etage + 1 ? bis : null,
       h('button', { type: 'button', className: 'tiny ghost', textContent: 'nach vorn',
@@ -516,16 +549,39 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
         fill: 'none', stroke: '#1e90ff', 'stroke-width': 3, 'stroke-dasharray': '6 3' })) r.setAttribute(a, v);
       svg.append(r);
     }
+    const linie = (t, farbe, breite) => {
+      const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      for (const [a, v] of Object.entries({ x1: t.x * k, y1: t.y * k, x2: (t.x + (t.r === 'h' ? t.l : 0)) * k, y2: (t.y + (t.r === 'v' ? t.l : 0)) * k,
+        stroke: farbe, 'stroke-width': breite, 'stroke-opacity': .8 })) l.setAttribute(a, v);
+      return l;
+    };
+    if (e.tueren[tuerWahl]) svg.append(linie(e.tueren[tuerWahl], '#1e90ff', k * .6));
+    // Tueren liegen auf Linien, nicht auf Kacheln - dafuer der genaue Punkt.
+    const punkt = ev => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width * e.b, (ev.clientY - r.top) / r.height * e.h]; };
+    const tuerAn = ([u, v], weit) => e.tueren.findLastIndex(t => (t.r === 'v'
+      ? Math.abs(u - t.x) <= weit && v >= t.y && v <= t.y + t.l : Math.abs(v - t.y) <= weit && u >= t.x && u <= t.x + t.l));
+    const tuerAus = ([u, v], [u2, v2]) => {
+      const waag = Math.abs(u2 - u), senk = Math.abs(v2 - v);
+      if (waag < .6 && senk < .6) return Math.abs(u - Math.round(u)) < Math.abs(v - Math.round(v))
+        ? { r: 'v', x: Math.round(u), y: Math.floor(v), l: 1 } : { r: 'h', x: Math.floor(u), y: Math.round(v), l: 1 };
+      return waag > senk ? { r: 'h', y: Math.round(v), x: Math.round(Math.min(u, u2)), l: Math.max(1, Math.round(waag)) }
+        : { r: 'v', x: Math.round(u), y: Math.round(Math.min(v, v2)), l: Math.max(1, Math.round(senk)) };
+    };
     const zelle = ev => {
       const r = svg.getBoundingClientRect();
       return { x: Math.min(e.b - 1, Math.max(0, Math.floor((ev.clientX - r.left) / r.width * e.b))),
         y: Math.min(e.h - 1, Math.max(0, Math.floor((ev.clientY - r.top) / r.height * e.h))) };
     };
-    let start = null, band = null;
+    let start = null, band = null, tuerStart = null;
     const rechteck = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
       w: Math.abs(a.x - b.x) + 1, h: Math.abs(a.y - b.y) + 1 });
-    svg.onmousedown = ev => { if (ev.button === 0) { start = zelle(ev); ev.preventDefault(); } };
+    svg.onmousedown = ev => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      if (werkzeug.art === 'tuer') tuerStart = punkt(ev); else start = zelle(ev);
+    };
     svg.onmousemove = ev => {
+      if (tuerStart) { band?.remove(); band = linie(tuerAus(tuerStart, punkt(ev)), '#8a5a2b', k * .5); svg.append(band); return; }
       if (!start) return;
       const rc = rechteck(start, zelle(ev));
       if (!band) { band = document.createElementNS('http://www.w3.org/2000/svg', 'rect'); svg.append(band); }
@@ -533,27 +589,41 @@ function raumplanEditor(karte, planStart, freiStart, rooms) {
         fill: ARTEN[werkzeug.art].farbe, 'fill-opacity': .6, stroke: '#1e90ff', 'stroke-width': 2 })) band.setAttribute(a, v);
     };
     svg.onmouseup = ev => {
+      if (tuerStart) {
+        const von = tuerStart, bis = punkt(ev), t = tuerAus(von, bis), da = t.l === 1 ? tuerAn(von, .4) : -1;
+        tuerStart = null; band?.remove(); band = null;
+        if (da >= 0) { auswahl = -1; tuerWahl = da; male(); return; }
+        if (e.tueren.length >= GRENZEN.tueren) return toast('Zu viele Türen auf dieser Etage.');
+        merke(); e.tueren.push({ ...t, gesperrt: werkzeug.gesperrt });
+        const vorher = e.tueren.length;
+        plan = saeubern(plan);                     // am Rand des Plans gibt es keine Tueren
+        tuerWahl = et().tueren.length === vorher ? vorher - 1 : -1;
+        pfad = null; male();
+        return;
+      }
       if (!start) return;
       const ende = zelle(ev);
       const rc = rechteck(start, ende);
       start = null;
       if (band) { band.remove(); band = null; }
       if (rc.w === 1 && rc.h === 1 && !ev.shiftKey) {
-        // Ein Klick: das oberste Feld unter dem Zeiger auswaehlen (oder nichts).
-        auswahl = e.felder.findLastIndex(f => rc.x >= f.x && rc.x < f.x + f.w && rc.y >= f.y && rc.y < f.y + f.h);
+        // Ein Klick: eine Tuer genau unter dem Zeiger, sonst das oberste Feld (oder nichts).
+        tuerWahl = tuerAn(punkt(ev), .18);
+        auswahl = tuerWahl >= 0 ? -1 : e.felder.findLastIndex(f => rc.x >= f.x && rc.x < f.x + f.w && rc.y >= f.y && rc.y < f.y + f.h);
         pfad = null; male();
         return;
       }
       if (e.felder.length >= GRENZEN.felder) return toast('Zu viele Felder auf dieser Etage.');
       merke();
-      e.felder.push({ ...rc, art: werkzeug.art, name: werkzeug.name.trim(), gesperrt: werkzeug.gesperrt ? 1 : 0, zugang: werkzeug.zugang });
+      e.felder.push({ ...rc, art: werkzeug.art, name: werkzeug.name.trim(), gesperrt: werkzeug.gesperrt, zugang: werkzeug.zugang });
       auswahl = e.felder.length - 1;
       pfad = null; male();
     };
-    svg.onmouseleave = () => { if (band) { band.remove(); band = null; } start = null; };
+    svg.onmouseleave = () => { if (band) { band.remove(); band = null; } start = tuerStart = null; };
     flaeche.replaceChildren(svg);
   }
   flaeche.onkeydown = ev => {
+    if (ev.key === 'Delete' && tuerWahl >= 0) return tuerLoeschen(tuerWahl);
     if (ev.key === 'Delete' && auswahl >= 0) { merke(); et().felder.splice(auswahl, 1); auswahl = -1; male(); }
   };
 
@@ -635,7 +705,8 @@ const kiAnleitung = plan => [
   'Baue einen Raumplan für meine Schule als JSON, genau in diesem Format (gib nur das JSON aus):',
   '{ "kachel": 24, "etagen": [ { "name": "EG", "b": 40, "h": 25, "felder": [',
   '  { "x": 0, "y": 10, "w": 40, "h": 3, "art": "flur", "name": "", "gesperrt": 0, "zugang": "beide", "hoch": 0 },',
-  '  { "x": 2, "y": 4, "w": 6, "h": 6, "art": "raum", "name": "A101", "gesperrt": 0, "zugang": "beide", "hoch": 0 } ] } ] }',
+  '  { "x": 2, "y": 4, "w": 6, "h": 6, "art": "raum", "name": "A101", "gesperrt": 0, "zugang": "beide", "hoch": 0 } ],',
+  '  "tueren": [ { "x": 4, "y": 10, "r": "h", "l": 1, "gesperrt": 0 }, { "x": 20, "y": 10, "r": "v", "l": 3, "gesperrt": 0 } ] } ] }',
   '',
   'Regeln:',
   `- Raster in Kacheln: x nach rechts, y nach unten, (0,0) oben links. Eine Etage ist b Kacheln breit (höchstens ${GRENZEN.breite}) und h hoch (höchstens ${GRENZEN.hoehe}). Höchstens ${GRENZEN.etagen} Etagen und ${GRENZEN.felder} Felder je Etage.`,
@@ -644,7 +715,10 @@ const kiAnleitung = plan => [
   '- Wege laufen nur über flur, treppe, freizeit, hof und sport – nie durch Räume. Jeder Raum muss an einen Flur grenzen.',
   '- Räume (art "raum") brauchen einen name: vorn genau die Nummer aus dem Stundenplan, dahinter wahlweise eine Bezeichnung, z. B. "A213" oder "A213 Physik".',
   '- Treppen brauchen einen name: Treppen gleichen Namens verbinden die Etagen. "hoch": n lässt eine Treppe n Etagen nach oben weiterreichen.',
-  `- zugang ist eine von: ${Object.keys(ZUGANG).join(', ')}. "gesperrt": 1 nimmt ein Feld aus der Wegsuche.`,
+  `- zugang ist eine von: ${Object.keys(ZUGANG).join(', ')}.`,
+  '- gesperrt bei Feldern und Türen: 0 offen, 1 gesperrt (kein Durchgang), 2 nur mit Erlaubnis (Wege führen nur hindurch, wenn es nicht anders geht, und werden dort gestrichelt; so darf auch ein Raum ein Durchgang sein).',
+  '- Türen (tueren) liegen auf den Linien zwischen den Kacheln, "l" Kacheln lang: "r": "v" ist eine senkrechte Linie links von Spalte x ab Zeile y, "r": "h" eine waagerechte über Zeile y ab Spalte x. Zwischen Raum und Flur ist es eine Raumtür (dann führt der Weg nur dort hinein), quer durch einen Flur eine Zwischentür. Räume ohne Tür sind überall am Flur erreichbar.',
+  '- Der Eingang ist ein Raum mit "Eingang" im Namen: dort beginnt der Weg zur ersten Stunde. WCs heißen "WC Damen", "WC Herren" oder "WC", die Etage ergänzt die App.',
   '- Spätere Felder liegen über früheren.',
   '',
   'Der aktuelle Plan zum Weiterbauen:',

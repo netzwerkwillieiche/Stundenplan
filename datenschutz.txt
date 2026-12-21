@@ -94,6 +94,8 @@ verschlüsselt auf.
 - Anzeigename, Farbe, Emoji, Bild, Banner: alle angemeldeten Nutzer
 - Stundenplan und Abmeldungen: nur bestätigte Freunde
 - Notizen an einzelnen Stunden: niemand außer dir
+- „Mein WC" und „Mein Pausenraum" für die Wege im Raumplan: niemand außer dir, freiwillig
+- Meldest du ein WC als gesperrt oder offen: alle an deiner Schule, mit deinem Namen und der Uhrzeit
 - Hausaufgaben: alle, die denselben Kurs im Plan haben, auch ohne Freundschaft -- mit Namen des
   Verfassers. Für Kursteilnehmer ist damit erkennbar, wer den Kurs belegt.
 - Chatnachrichten: nur die Gegenseite
@@ -111,7 +113,8 @@ Einwilligung nach Art. 49 Abs. 1 lit. a DSGVO. Sonst nur bei gesetzlicher Pflich
 Daten bleiben, solange das Konto besteht. Wird es gelöscht, gehen Plan, Notizen, Abmeldungen,
 Freundschaften, Chats, WebUntis-Zugang und abgeglichene Stunden mit; bei Hausaufgaben bleibt der
 Eintrag für den Kurs, der Bezug zum Verfasser wird entfernt. Sitzungen laufen nach spätestens
-180 Tagen ab, Zähler für Fehlversuche nach 15 Minuten.
+180 Tagen ab, Zähler für Fehlversuche nach 15 Minuten. WC-Meldungen gelten nur am selben Tag und werden
+danach gelöscht.
 
 
 5. Rechtsgrundlagen und Rechte

@@ -817,6 +817,39 @@ Am Rechner war rechts neben der Liste Platz — dort steht jetzt die Karte **„
 Mo 21.09.", Stundenbereich, Herkunft; Klick wechselt in den Kalender. Auf dem Handy steht die Karte
 unter der Liste.
 
+## Neu in 3.4.0
+
+**Der Abgleich repariert sich selbst.** Im Profil stand rot „WebUntis ist nicht erreichbar“, bis jemand
+auf „Jetzt abgleichen“ drückte.
+- **Ursache:** Ein kurzer Netzaussetzer galt als Fehler wie ein falsches Passwort, und das Konto ruhte
+  eine Stunde. Einen zweiten Anlauf bei abgerissener Verbindung gab es nicht.
+- **Vorübergehend** (Netz, Zeitüberschreitung, 429/5xx, Wartungsseite; `voruebergehend` am Fehler): sofort
+  ein zweiter Anlauf, dann nach 1, 2, 5 und alle 10 Minuten (`abgleichRunde`). Nach drei
+  Fehlschlägen in Folge wartet der Rest derselben Schule auf die nächste Runde.
+- **Dauerhaft** (falsches Passwort): steht rot im Profil und ruht eine Stunde – jetzt auch, wenn jemand den
+  Plan öffnet. Vorher löste jedes Öffnen einen Anmeldeversuch aus.
+- Im Profil steht ein Aussetzer erst nach einer Stunde, nicht rot und ohne Aufforderung. Zeiten in
+  Ortszeit statt Weltzeit.
+- Mit „eigenem Passwort verschlüsselte“ Zugänge gleichen jetzt auch bei WebUntis ab (vorher nur bei IServ).
+
+**Raumplan im Alltag.**
+- **Start des Wegs** (`wegStart`): zur ersten Stunde ab dem Eingang, nach einer Pause ab 15 Minuten oder
+  einer Freistunde ab „Mein Pausenraum“ (Profil › Ansicht), sonst ab dem Raum davor.
+- **Sport** ohne bekannten Raum findet in der Sporthalle statt (`ortDerStunde`). Hof, Sportplatz und andere
+  benannte Flächen sind Start und Ziel wie Räume.
+- **Markierung:** Ziel und Suchtreffer haben einen roten, pulsierenden Rahmen, der Start einen grünen.
+- **Sperren in drei Stufen** (`SPERRE`): offen, gesperrt, „nur mit Erlaubnis“. Durch Letzteres geht ein Weg
+  nur, wenn es nicht anders geht, und wird dort gestrichelt. So kann auch ein Raum ein Durchgang sein.
+- **Türen** (`tueren` je Etage): Raumtüren bestimmen, wo es in den Raum geht. Zwischentüren stehen quer im
+  Gang und haben dieselben drei Stufen. Im Editor mit dem Werkzeug „Tür“ klicken oder ziehen; „Türen
+  vorschlagen“ setzt jedem Raum ohne Tür eine an die längste Flurseite. Räume ohne Tür bleiben wie bisher
+  überall am Flur erreichbar.
+
+**WCs.** Die Etage steht automatisch dabei („WC Damen 1. OG“). „Mein WC“ im Profil legt fest, was „Nächstes
+WC“ im Stundenfenster und die Suche nach „WC“ meinen; das sieht nur man selbst. Im Raumplan lassen sich WCs
+als gesperrt oder offen melden, für alle an der Schule sichtbar mit Name und Uhrzeit. Die Wegsuche lässt
+gesperrte aus, über Nacht ist wieder alles offen. `GET/PUT /api/wc`, `DELETE /api/wc/:ort`.
+
 ## Neu in 3.3.2
 
 **Raumplan auf dem Handy lesbar, mit Zoom.** Der Plan wurde immer auf die Fensterbreite gequetscht, auf

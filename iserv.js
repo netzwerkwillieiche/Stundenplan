@@ -26,12 +26,21 @@ const basisUrl = server => 'https://' + nurHost(server);
 
 // --- HTTP ---------------------------------------------------------------------
 
+// `voruebergehend`: vergeht von selbst, der Abgleich versucht es bald noch einmal (wie in untis.js).
+const aussetzer = text => Object.assign(new IservFehler(text), { voruebergehend: true });
+
 async function hole(url, opt = {}) {
-  try {
-    return await fetch(url, { ...opt, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
-  } catch (err) {
-    throw new IservFehler(err?.name === 'TimeoutError'
-      ? 'IServ antwortet nicht' : 'IServ ist nicht erreichbar — stimmt die Adresse der Schule?');
+  for (let versuch = 1; ; versuch++) {
+    try {
+      const res = await fetch(url, { ...opt, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
+      if ([429, 502, 503, 504].includes(res.status)) throw aussetzer(`IServ antwortet gerade nicht (${res.status})`);
+      return res;
+    } catch (err) {
+      if (err?.voruebergehend) throw err;
+      if (err?.name === 'TimeoutError') throw aussetzer('IServ antwortet nicht');
+      if (versuch === 2) throw aussetzer('IServ ist nicht erreichbar — stimmt die Adresse der Schule?');
+      await new Promise(r => setTimeout(r, 500));   // abgerissene Verbindung: ein zweiter Anlauf
+    }
   }
 }
 

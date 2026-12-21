@@ -400,6 +400,13 @@ addColumn('untis_accounts', 'last_error_at', 'TEXT');
 // eine, die eine ganze Rueckfragerunde spart: steht dort dauerhaft "Lehrstoff 0", weiss man ohne
 // Raten, dass die Schule das Feld nicht herausgibt.
 addColumn('untis_accounts', 'text_stat', 'TEXT');
+// Voruebergehende Aussetzer (3.4.0) getrennt von last_error: die behebt die App selbst.
+addColumn('untis_accounts', 'aussetzer', 'INTEGER NOT NULL DEFAULT 0');  // Fehlversuche in Folge
+addColumn('untis_accounts', 'aussetzer_seit', 'TEXT');
+addColumn('untis_accounts', 'naechster_versuch', 'TEXT');
+// Frueher standen sie als Fehler da, und das Konto ruhte eine Stunde. Weg damit, dann laeuft es wieder.
+db.exec(`UPDATE untis_accounts SET last_error = NULL, last_error_at = NULL
+  WHERE last_error LIKE '%nicht erreichbar%' OR last_error LIKE '%antwortet nicht%' OR last_error LIKE 'WebUntis antwortet mit 5%'`);
 
 
 // Kurs-IDs auf eine Schreibweise ziehen.
@@ -734,6 +741,19 @@ addColumn('schools', 'nachrichten_geholt', 'TEXT');
 // Der Gebaeudeplan (JSON, siehe public/raumplan.js) - erst nur fuer Admins, bis er freigegeben ist.
 addColumn('schools', 'raumplan', 'TEXT');
 addColumn('schools', 'raumplan_frei', 'INTEGER NOT NULL DEFAULT 0');
+// Fuer die Wege im Raumplan (3.4.0): von wo es nach einer Pause losgeht und welches WC gemeint ist.
+// Beides sieht nur der Nutzer selbst.
+addColumn('users', 'pausenraum', 'TEXT');
+addColumn('users', 'wc', 'TEXT');          // 'damen' | 'herren' | 'egal', leer = noch nicht gefragt
+// Gemeldete WCs: je Ort die letzte Meldung. Gueltig nur am selben Tag, ueber Nacht ist alles offen.
+db.exec(`CREATE TABLE IF NOT EXISTS wc_meldungen (
+  school_id  INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  ort        TEXT    NOT NULL,             -- 'WC Damen 1. OG'
+  gesperrt   INTEGER NOT NULL,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT    NOT NULL,
+  PRIMARY KEY(school_id, ort)
+)`);
 addColumn('users', 'school_id', 'INTEGER REFERENCES schools(id) ON DELETE SET NULL');
 // Nur damit die Kursauswahl nicht mit den Kursen fremder Schulen zuwaechst. NULL heisst hier
 // "gehoert ueberall hin" - genau das sind die beiden Platzhalter Freistunde und Entfernt.

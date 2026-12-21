@@ -136,7 +136,7 @@ if (typeof document !== 'undefined') {
 // und in manchen Browsern stillschweigend null bzw. false - "+ Umfrage" tat dort einfach nichts.
 // Ein eigenes <dialog>, das auch ueber einem schon offenen Fenster aufgeht. Die Antwort haengt an
 // den Knoepfen (onclick) - auf das close-Ereignis ist im Vorschau-Browser kein Verlass.
-function frageFenster(bau) {
+export function frageFenster(bau) {
   return new Promise(fertig => {
     const d = $('#frageDlg');
     let erledigt = false;

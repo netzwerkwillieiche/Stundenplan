@@ -5,6 +5,7 @@ import {
   paintBanner, rueckgaengig, scrollHinweis, setzeKinder, state, toast,
 } from './kern.js';
 import { paintMe } from './login.js';
+import { etageVon, raumNamen, raumplanLaden } from './raumplan.js';
 import { beschriftung, paintNav, SEITEN } from './menue.js';
 import { chatNeuAnfangen, malHwBadge, schluesselEinrichten, schluesselUmpacken } from './chat.js';
 
@@ -31,6 +32,13 @@ function naechsterSchultag() {
   // Ortszeit, nicht UTC: abends waere aus dem Montag sonst wieder der Sonntag geworden.
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+/** Die Datenbank kennt Weltzeit - hier steht die Uhrzeit, die auch an der Wand haengt. */
+const ortszeit = utc => new Date(utc.replace(' ', 'T') + 'Z')
+  .toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr';
+/** Ein laengerer Aussetzer: kein Fehler, den der Nutzer beheben koennte - also auch nicht rot. */
+const stoerungText = (konto, dienst) => (konto.stoerung
+  ? ` ${dienst} antwortet gerade nicht. Du siehst den letzten Stand, die App versucht es von selbst weiter.` : '');
 
 const textZaehler = t => {
   if (!t?.stunden) return '';
@@ -81,8 +89,8 @@ async function loadUntis() {
     : k
       ? `Verbunden als ${k.username} (${k.auth_typ === 'secret' ? 'Schlüssel aus der Untis-App' : 'Passwort'})`
         + (eigene ? ` bei ${eigene.name}.` : '.')
-        + (k.last_sync ? ` Zuletzt abgeglichen: ${k.last_sync.replace(' ', ', ')} Uhr.` : ' Noch kein Abgleich.')
-        + (k.last_error ? ` Letzter Fehler: ${k.last_error}` : '')
+        + (k.last_sync ? ` Zuletzt abgeglichen: ${ortszeit(k.last_sync)}.` : ' Noch kein Abgleich.')
+        + (k.last_error ? ` Letzter Fehler: ${k.last_error}` : stoerungText(k, 'WebUntis'))
         + textZaehler(k.texte)
       : schule
         ? `Schule: ${schule.name} (${schule.server}). Melde dich mit deinem eigenen WebUntis-Zugang an `
@@ -117,9 +125,9 @@ function maleIserv(s) {
   $('#iservBericht').hidden = true;
   $('#iservHinweis').textContent = drin
     ? `Verbunden als ${s.konto.username} bei ${s.schule?.name || s.server}.`
-      + (s.konto.last_sync ? ` Zuletzt abgeglichen: ${s.konto.last_sync.replace(' ', ', ')} Uhr.`
+      + (s.konto.last_sync ? ` Zuletzt abgeglichen: ${ortszeit(s.konto.last_sync)}.`
         : ' Noch kein Abgleich.')
-      + (s.konto.last_error ? ` Letzter Fehler: ${s.konto.last_error}` : '')
+      + (s.konto.last_error ? ` Letzter Fehler: ${s.konto.last_error}` : stoerungText(s.konto, 'IServ'))
       + ' Von IServ kommt die laufende Woche; für alle anderen bleibt dein eigener Plan stehen.'
     : 'Nutzt eure Schule IServ statt WebUntis? Dann melde dich hier mit deinem IServ-Zugang an. '
       + 'Deine Schule wird dabei zu einer eigenen Schule in der App — IServ und WebUntis lassen '
@@ -667,6 +675,13 @@ export async function loadProfile() {
   $('#pruefungDoppelt').value = me.pruefung_doppelt ?? 'meine';
   paintZugang();
   $('#designWahl').value = me.design ?? 'modern';
+  $('#pausenraum').value = me.pausenraum ?? '';
+  $('#wcWahl').value = me.wc ?? '';
+  // Ohne Raumplan gibt es nichts einzustellen.
+  raumplanLaden().then(({ plan }) => {
+    $('#raumplanKarte').hidden = !plan;
+    $('#pausenraumOrte').replaceChildren(...raumNamen(plan).map(value => h('option', { value })));
+  }).catch(() => {});
   $('#dropAvatar').hidden = !me.has_avatar;
   $('#dropBanner').hidden = !me.has_banner;
 }
@@ -810,7 +825,7 @@ $('#zugangSchalter').onclick = async () => {
 // Speichern-Knopf fuer drei Auswahlfelder waere ein Klick, den niemand braucht.
 for (const [id, feld] of [['#navStyle', 'nav_style'], ['#jetztStil', 'jetzt_stil'], ['#planStil', 'plan_stil'],
   ['#designWahl', 'design'], ['#stundenForm', 'stunden_form'], ['#ausfallStil', 'ausfall_stil'],
-  ['#pruefungDoppelt', 'pruefung_doppelt']]) {
+  ['#pruefungDoppelt', 'pruefung_doppelt'], ['#wcWahl', 'wc']]) {
   $(id).onchange = async e => {
     try {
       state.me = await api('PATCH', '/api/me', { [feld]: e.target.value });
@@ -820,6 +835,17 @@ for (const [id, feld] of [['#navStyle', 'nav_style'], ['#jetztStil', 'jetzt_stil
     } catch (err) { oops(err); e.target.value = state.me?.[feld] ?? e.target.value; }
   };
 }
+$('#pausenraum').onchange = async e => {
+  const ort = e.target.value.trim();
+  try {
+    if (ort && etageVon((await raumplanLaden()).plan, ort) < 0) {
+      e.target.value = state.me.pausenraum ?? '';
+      return toast(`„${ort}“ steht nicht im Raumplan. Wähle einen Ort aus der Liste.`);
+    }
+    state.me = await api('PATCH', '/api/me', { pausenraum: ort });
+    toast(ort ? 'Gespeichert.' : 'Kein Pausenraum mehr.', true);
+  } catch (err) { oops(err); e.target.value = state.me?.pausenraum ?? ''; }
+};
 // Die Farben der Stundenzustaende - wie die Kalenderfarben: aendern speichert, ohne Knopf.
 const STATUS_TEXT = [['entfaellt', 'Ausfall'], ['vertretung', 'Vertretung'],
   ['ohne_lehrer', 'Vertretung ohne Lehrer'], ['raum', 'Raumänderung'], ['pruefung', 'Prüfung (Umrandung)']];

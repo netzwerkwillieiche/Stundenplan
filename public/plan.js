@@ -11,7 +11,7 @@ import { loadProfile, profilReiterSetzen } from './profil.js';
 import { adminReiterSetzen, loadAdmin } from './admin.js';
 import { loadTickets } from './tickets.js';
 import { eintragFelder, terminFenster } from './kalender.js';
-import { raumplanFenster, raumplanLaden } from './raumplan.js';
+import { naechstesWc, ortDerStunde, raumplanFenster, raumplanLaden, wegStart } from './raumplan.js';
 import { markiere, setzeOeffner } from './menue.js';
 import { bueroReiterSetzen, loadBuero, notizLiveAus } from './buero.js';
 
@@ -289,7 +289,7 @@ async function loadPlan() {
   // Fuer das Neuladen: wessen Plan gerade offen ist (login.js holt ihn zurueck).
   try { sessionStorage.setItem(`planZiel:${state.me.id}`, String(state.target)); } catch { /* Privatmodus */ }
   // Der Raumplan-Knopf: sobald die Schule einen hat (Admins immer, andere nach der Freigabe).
-  raumplanLaden().then(r => { state.raumplanDa = !!r.plan; $('#raumplanKnopf').hidden = !r.plan; }).catch(() => {});
+  raumplanLaden().then(r => { state.raumplanDa = r.plan; $('#raumplanKnopf').hidden = !r.plan; }).catch(() => {});
 
   // Der Knopf sagt, wessen Plan gerade zu sehen ist - die Auswahl steckt im Fenster dahinter.
   const fremd = state.target !== state.me.id;
@@ -770,19 +770,21 @@ function openDetail(d, day, period, entry, own) {
          h('dd', { className: 'fliesstext', textContent: entry.note })]
       : [])));
 
-  // Der Weg dorthin: vom Raum der vorherigen Stunde des Tages zum Raum dieser - beide vorbelegt,
-  // beide aenderbar. Nur, wenn die Schule einen Raumplan hat.
-  if (entry?.room && state.raumplanDa) {
-    const i = d.periods.findIndex(p => p.id === period.id);
-    let start = '';
-    for (let j = i - 1; j >= 0 && !start; j--) {
-      const vorher = d.entries.find(e => e.day_id === day.id && e.period_id === d.periods[j].id);
-      if (vorher?.room && !istWeg(vorher) && !istFrei(vorher)) start = vorher.room;
-    }
-    body.push(h('div', { className: 'row end' }, h('button', {
-      className: 'tiny ghost', textContent: 'Weg zum Raum',
-      onclick: () => { dlg.close(); raumplanFenster({ start, ziel: entry.room }).catch(oops); },
-    })));
+  // Der Weg dorthin: von da, wo man vorher ist (Eingang, Pausenraum oder Raum der vorigen Stunde), zum
+  // Ort dieser Stunde - beide vorbelegt, beide aenderbar. Nur, wenn die Schule einen Raumplan hat.
+  const raumplan = state.raumplanDa;
+  if (entry && !frei && !istWeg(entry) && raumplan) {
+    const ziel = ortDerStunde(raumplan, entry), i = d.periods.findIndex(p => p.id === period.id);
+    const tag = d.periods.map(p => {
+      const e = d.entries.find(x => x.day_id === day.id && x.period_id === p.id);
+      return { von: p.start_time, bis: p.end_time, stunde: e && !istWeg(e) && !istFrei(e) && e.status !== 'cancelled' ? e : null };
+    });
+    tag[i].stunde = entry;                         // auch eine ausgefallene, wenn man sie sich ansieht
+    if (ziel) body.push(h('div', { className: 'row end' },
+      h('button', { className: 'tiny ghost', textContent: 'Nächstes WC',
+        onclick: () => { dlg.close(); naechstesWc(ziel).catch(oops); } }),
+      h('button', { className: 'tiny ghost', textContent: 'Weg zum Raum',
+        onclick: () => { dlg.close(); raumplanFenster({ start: wegStart(raumplan, tag, i, state.me?.pausenraum), ziel }).catch(oops); } })));
   }
 
   // In einer Freistunde waeren beide Listen dieselben Leute - dort sagt die zweite mehr, weil

@@ -12,7 +12,7 @@ import { untisKey, verschluesseln, entschluesseln, login, loginMitSchluessel, st
          hausaufgaben, pruefungen as untisPruefungen, texteDiagnose, tagesNachrichten,
          rest as untisRest } from './untis.js';
 import { lese as rssLese } from './rss.js';
-import { saeubern as raumplanSaeubern } from './public/raumplan.js';
+import { saeubern as raumplanSaeubern, wcOrte } from './public/raumplan.js';
 import { IservFehler, anmelden as iservAnmelden, abmelden as iservAbmelden,
          stundenplan as iservPlan, iservHostOk, ohneSchema as iservOhneSchema } from './iserv.js';
 import { schreibe as icsSchreibe, lese as icsLese } from './ical.js';
@@ -255,6 +255,7 @@ const menue = u => {
   return raus;
 };
 
+const WC_WAHL = ['damen', 'herren', 'egal'];
 const pub = u => ({
   ...person({ ...u, has_avatar: !!u.avatar, has_banner: !!u.banner }),
   is_admin: !!u.is_admin,
@@ -267,6 +268,8 @@ const pub = u => ({
   stunden_form: u.stunden_form === 'rund' ? 'rund' : 'eckig',
   ausfall_stil: u.ausfall_stil === 'klassisch' ? 'klassisch' : 'deutlich',
   pruefung_doppelt: u.pruefung_doppelt === 'untis' ? 'untis' : 'meine',
+  pausenraum: u.pausenraum ?? '',
+  wc: WC_WAHL.includes(u.wc) ? u.wc : '',
   zugang_eigen: !!u.zugang_eigen,
   pruefung_vorlauf_tage: Number.isInteger(u.pruefung_vorlauf_tage) ? u.pruefung_vorlauf_tage : 7,
   hw_erledigt_zeigen: u.hw_erledigt_zeigen === 1,
@@ -292,6 +295,8 @@ const pub = u => ({
   kalender_farben: kalAnsicht(u).farben,
   digest_zeit: /^([01]\d|2[0-3]):[0-5]\d$/.test(u.digest_zeit ?? '') ? u.digest_zeit : '19:00',
 });
+/** Dasselbe fuer einen Admin, der ein fremdes Konto bearbeitet: ohne das, was nur einen selbst angeht. */
+const pubFuerAdmin = u => { const { pausenraum, wc, ...rest } = pub(u); return rest; };
 const byId = id => sql(`SELECT ${OHNE_BILDER} FROM users u WHERE u.id = ?`).get(id);
 
 // Der Registrierungs-Key ist ein Zugangsmerkmal - Digests vergleichen statt ===.
@@ -594,6 +599,18 @@ app.patch('/api/me', auth, (req, res) => {
       return res.status(400).json({ error: 'Ausfall: nur deutlich oder klassisch' });
     sets.push('ausfall_stil = ?'); args.push(b.ausfall_stil);
   }
+  // Der Pausenraum ist ein Name aus dem Raumplan. Geprueft wird er dort, wo er gebraucht wird: aendert
+  // der Admin den Plan, soll die Einstellung nicht zum Fehler werden, sondern nur nicht mehr greifen.
+  if ('pausenraum' in b) {
+    if (b.pausenraum !== null && typeof b.pausenraum !== 'string')
+      return res.status(400).json({ error: 'Der Pausenraum ist ein Name' });
+    sets.push('pausenraum = ?'); args.push(b.pausenraum?.trim().slice(0, 60) || null);
+  }
+  if ('wc' in b) {
+    if (b.wc && !WC_WAHL.includes(b.wc))
+      return res.status(400).json({ error: 'WC: nur damen, herren oder egal' });
+    sets.push('wc = ?'); args.push(b.wc || null);
+  }
   if ('pruefung_doppelt' in b) {
     if (!['meine', 'untis'].includes(b.pruefung_doppelt))
       return res.status(400).json({ error: 'Doppelte Prüfung: nur meine oder untis' });
@@ -869,7 +886,7 @@ app.patch('/api/users/:id', auth, admin, async (req, res) => {
     db.prepare('UPDATE users SET display_name = ? WHERE id = ?')
       .run(String(b.display_name ?? '').trim().slice(0, 40) || null, id);
   }
-  res.json(pub(byId(id)));
+  res.json(pubFuerAdmin(byId(id)));
 });
 
 app.delete('/api/users/:id', auth, admin, (req, res) => {
@@ -2601,8 +2618,11 @@ const untisStatus = (userId = null) => ({
 
 app.get('/api/untis/status', auth, (req, res) => {
   const konto = db.prepare(`SELECT username, auth_typ, last_sync, last_error, text_stat, von, bis,
-                           lehrstoff_geholt FROM untis_accounts WHERE user_id = ?`).get(req.user.id);
+                           lehrstoff_geholt, aussetzer FROM untis_accounts WHERE user_id = ?`).get(req.user.id);
   if (konto) {
+    // Erst nach einer Stunde ohne Abgleich ein Wort dazu - kuerzere Aussetzer gehen niemanden an.
+    konto.stoerung = konto.aussetzer > 0 && zuLange(konto.last_sync, '-60 minutes');
+    delete konto.aussetzer;
     try { konto.texte = JSON.parse(konto.text_stat ?? 'null'); } catch { konto.texte = null; }
     delete konto.text_stat;
   }
@@ -2969,7 +2989,8 @@ async function iservAbgleich(userId, schule, K = null) {
     userId, schule, perioden, stunden, von, bis, vollstaendig: false });
 
   db.prepare(`UPDATE untis_accounts SET last_sync = datetime('now'), last_voll = datetime('now'),
-      last_error = NULL, last_error_at = NULL, text_stat = NULL, von = ?, bis = ?
+      last_error = NULL, last_error_at = NULL, aussetzer = 0, aussetzer_seit = NULL, naechster_versuch = NULL,
+      text_stat = NULL, von = ?, bis = ?
       WHERE user_id = ?`).run(von, bis, userId);
   return { uebernommen, ohneRaster, von, bis };
 }
@@ -2989,7 +3010,7 @@ export async function untisAbgleich(userId, fenster = null, K = null) {
   const mitLehrstoff = !fenster || !db.prepare(`SELECT 1 FROM untis_accounts
     WHERE user_id = ? AND lehrstoff_geholt > datetime('now', '-60 minutes')`).get(userId);
   const sitzung = await untisAnmelden(schule.server, schule.school,
-    konto.username, entschluesseln(konto.secret), konto.auth_typ);
+    konto.username, zugangsPasswort(konto, K), konto.auth_typ);
   db.prepare('UPDATE untis_accounts SET person_id = ?, person_type = ? WHERE user_id = ?')
     .run(sitzung.personId ?? null, sitzung.personType ?? null, userId);
 
@@ -3063,6 +3084,7 @@ export async function untisAbgleich(userId, fenster = null, K = null) {
 
   db.prepare(`UPDATE untis_accounts SET last_sync = datetime('now'), last_error = NULL,
       last_voll = CASE WHEN ? THEN datetime('now') ELSE last_voll END, last_error_at = NULL,
+      aussetzer = 0, aussetzer_seit = NULL, naechster_versuch = NULL,
       text_stat = ?,
       -- Beim vollen Abgleich wird der Bereich neu gesetzt statt erweitert: er beschreibt jetzt
       -- genau das, was auch wirklich in der Datenbank steht. Vorher wuchs er nur und behauptete
@@ -3166,9 +3188,25 @@ export function auchFrei(userId, datum, periodId, schule) {
   return ` · ${wer} ${namen.length === 1 ? 'hat' : 'haben'} dann auch frei.`;
 }
 
-const merkeFehler = (userId, err) =>
-  db.prepare("UPDATE untis_accounts SET last_error = ?, last_error_at = datetime('now') WHERE user_id = ?")
-    .run(String(err.message).slice(0, 300), userId);
+/**
+ * Zwei Arten von Fehlern. Vergeht er von selbst (Netz, Ueberlast, Wartung), wird bald noch einmal
+ * versucht - nach 1, 2, 5 und dann alle 10 Minuten -, und niemand muss etwas tun. Alles andere, etwa
+ * ein falsches Passwort, steht im Profil und ruht eine Stunde: WebUntis sperrt Konten nach einigen
+ * Fehlversuchen.
+ */
+const ABSTAND_MIN = [1, 2, 5, 10];
+const merkeFehler = (userId, err) => {
+  if (!err.voruebergehend)
+    return db.prepare(`UPDATE untis_accounts SET last_error = ?, last_error_at = datetime('now'),
+      aussetzer = 0, aussetzer_seit = NULL, naechster_versuch = NULL WHERE user_id = ?`)
+      .run(String(err.message).slice(0, 300), userId);
+  const n = db.prepare('SELECT aussetzer FROM untis_accounts WHERE user_id = ?').get(userId)?.aussetzer ?? 0;
+  if (!n) console.warn('Abgleich setzt aus:', err.message, err.cause?.cause?.code ?? err.cause?.code ?? '');
+  db.prepare(`UPDATE untis_accounts SET aussetzer = aussetzer + 1,
+      aussetzer_seit = COALESCE(aussetzer_seit, datetime('now')), naechster_versuch = datetime('now', ?)
+      WHERE user_id = ?`).run(`+${ABSTAND_MIN[Math.min(n, ABSTAND_MIN.length - 1)]} minutes`, userId);
+};
+const AUSSETZER_TEXT = 'WebUntis antwortet gerade nicht. Die App versucht es von selbst weiter, du musst nichts tun.';
 
 app.put('/api/untis/account', auth, bremse('untislogin', 10), async (req, res) => {
   if (!untisKey()) return res.status(400).json({ error: untisStatus().hinweis });
@@ -3211,7 +3249,7 @@ app.put('/api/untis/account', auth, bremse('untislogin', 10), async (req, res) =
                 VALUES(?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET username = excluded.username, secret = excluded.secret,
                   auth_typ = excluded.auth_typ, person_id = excluded.person_id,
-                  person_type = excluded.person_type, last_error = NULL`)
+                  person_type = excluded.person_type, last_error = NULL, last_error_at = NULL`)
       .run(req.user.id, username, zugangVerschluesseln(req.user, K, geheim), typ,
         sitzung.personId ?? null, sitzung.personType ?? null);
   } catch (err) {
@@ -3264,7 +3302,7 @@ app.put('/api/iserv/account', auth, bremse('untislogin', 10), async (req, res) =
                 VALUES(?, ?, ?, 'password')
                 ON CONFLICT(user_id) DO UPDATE SET username = excluded.username,
                   secret = excluded.secret, auth_typ = 'password',
-                  person_id = NULL, person_type = NULL, last_error = NULL`)
+                  person_id = NULL, person_type = NULL, last_error = NULL, last_error_at = NULL`)
       .run(req.user.id, username, zugangVerschluesseln(req.user, K, passwort));
   } catch (err) {
     return res.status(400).json({
@@ -3340,7 +3378,8 @@ app.post('/api/untis/sync', auth, bremse('untissync', 5), async (req, res) => {
     // Fehlt nur der Schluessel dieser Sitzung, ist der Zugang nicht kaputt - nicht als Fehler merken.
     if (err instanceof OhneSchluessel) return res.status(409).json({ error: err.message });
     merkeFehler(req.user.id, err);
-    res.status(502).json({ error: err.message });
+    const iserv = schuleVon(req.user.id).quelle === 'iserv';
+    res.status(502).json({ error: err.voruebergehend ? AUSSETZER_TEXT.replace('WebUntis', iserv ? 'IServ' : 'WebUntis') : err.message });
   }
 });
 
@@ -3371,9 +3410,12 @@ const zuLange = (wann, ausdruck) => !wann
 function vielleichtAbgleichen(userId, woche = null, K = null) {
   if (!untisAn(userId)) return false;
   if (laufend.has(userId)) return true;
-  const konto = db.prepare('SELECT last_sync, last_voll, von, bis, secret FROM untis_accounts WHERE user_id = ?')
-    .get(userId);
+  const konto = db.prepare(`SELECT last_sync, last_voll, von, bis, secret, last_error_at,
+    naechster_versuch > datetime('now') AS wartet FROM untis_accounts WHERE user_id = ?`).get(userId);
   if (!konto) return false;
+  // Nach einem Fehler dieselbe Ruhe wie im Hintergrund. Ohne das loeste bei falschem Passwort jedes
+  // Oeffnen des Plans einen Anmeldeversuch aus - und WebUntis sperrt dann das Konto.
+  if (konto.wartet || (konto.last_error_at && !zuLange(konto.last_error_at, '-1 hour'))) return false;
   // Mit dem eigenen Passwort verschluesselt und diese Sitzung hat K nicht: nichts anfangen.
   if (String(konto.secret ?? '').startsWith('u1:') && !K) return false;
 
@@ -3416,22 +3458,47 @@ async function reihumAbgleichen() {
   // Nicht mehr global: die Standardschule kann leer sein, waehrend jemand mit seiner eigenen
   // Schule angemeldet ist. Ob es fuer den Einzelnen passt, prueft untisAbgleich selbst.
   if (!untisKey()) return;
-  // Konten, deren letzter Versuch scheiterte, werden nur stuendlich noch einmal probiert. Sonst
-  // liefe ein falsches Passwort alle zehn Minuten in einen Fehlversuch - und WebUntis sperrt
-  // Konten nach einigen davon. Der Nutzer sieht den Fehler ohnehin in seinem Profil.
-  // Mit dem eigenen Passwort verschluesselte Zugaenge ('u1:') kann der Server ohne den Nutzer nicht
-  // oeffnen - genau das ist ihr Sinn. Sie gleichen ab, wenn der Nutzer die App benutzt.
-  const konten = db.prepare(`SELECT user_id FROM untis_accounts
-    WHERE secret NOT LIKE 'u1:%' AND (last_sync IS NULL OR last_sync < datetime('now', ?))
-      AND (last_error_at IS NULL OR last_error_at < datetime('now', '-1 hour'))`)
-    .all(`-${SYNC_KURZ_MIN} minutes`);
-  for (const { user_id } of konten) {
-    if (laufend.has(user_id)) continue;
-    laufend.add(user_id);
-    try { await untisAbgleich(user_id, naheWoche()); }
-    catch (err) { merkeFehler(user_id, err); }
-    finally { laufend.delete(user_id); }
-  }
+  await abgleichRunde();
+}
+
+/**
+ * Alle faelligen Konten nacheinander. `nurAussetzer`: nur die, deren naechster Versuch ansteht - das
+ * laeuft alle 20 Sekunden, damit ein kurzer Netzaussetzer nach gut einer Minute vergessen ist.
+ *
+ * Konten mit einem echten Fehler werden nur stuendlich noch einmal probiert (siehe merkeFehler). Mit
+ * dem eigenen Passwort verschluesselte Zugaenge ('u1:') kann der Server ohne den Nutzer nicht oeffnen -
+ * genau das ist ihr Sinn. Sie gleichen ab, wenn der Nutzer die App benutzt.
+ *
+ * Ist WebUntis ganz weg, reichen drei Fehlschlaege in Folge: der Rest derselben Schule wartet auf die
+ * naechste Runde, statt dass jedes Konto fuer sich in die Zeitueberschreitung laeuft.
+ */
+let rundeLaeuft = false;
+export async function abgleichRunde({ nurAussetzer = false } = {}) {
+  if (rundeLaeuft) return 0;
+  rundeLaeuft = true;
+  const fehlschlaege = new Map();   // Server -> in Folge
+  let versuche = 0;
+  try {
+    const konten = db.prepare(`SELECT user_id FROM untis_accounts WHERE secret NOT LIKE 'u1:%' AND ${nurAussetzer
+      ? "naechster_versuch <= datetime('now')"
+      : `(last_sync IS NULL OR last_sync < datetime('now', '-${SYNC_KURZ_MIN} minutes'))
+      AND (naechster_versuch IS NULL OR naechster_versuch <= datetime('now'))
+      AND (last_error_at IS NULL OR last_error_at < datetime('now', '-1 hour'))`}`).all();
+    for (const { user_id } of konten) {
+      const server = schuleVon(user_id).server;
+      if (laufend.has(user_id) || fehlschlaege.get(server) >= 3) continue;
+      laufend.add(user_id);
+      versuche++;
+      try {
+        await untisAbgleich(user_id, naheWoche());
+        fehlschlaege.delete(server);
+      } catch (err) {
+        merkeFehler(user_id, err);
+        if (err.voruebergehend) fehlschlaege.set(server, (fehlschlaege.get(server) ?? 0) + 1);
+      } finally { laufend.delete(user_id); }
+    }
+  } finally { rundeLaeuft = false; }
+  return versuche;
 }
 
 /**
@@ -3441,6 +3508,7 @@ async function reihumAbgleichen() {
 export function restAufraeumen() {
   db.prepare("DELETE FROM messages WHERE text = '' AND created_at < datetime('now', '-1 hour')").run();
   db.prepare("DELETE FROM notifications WHERE delivered_at IS NOT NULL AND created_at < datetime('now', '-30 days')").run();
+  db.prepare("DELETE FROM wc_meldungen WHERE date(created_at, 'localtime') < date('now', 'localtime')").run();
 }
 
 const naheWoche = () => {
@@ -3454,6 +3522,9 @@ if (process.env.NODE_ENV !== 'test') {
     reihumAbgleichen().catch(() => {});
     try { faelligeMeldungen(); } catch (err) { console.error('Meldungen:', err.message); }
   }, SWEEP_MS).unref();
+  setInterval(() => {
+    if (untisKey()) abgleichRunde({ nurAussetzer: true }).catch(err => console.error('Abgleich:', err.message));
+  }, 20_000).unref();
 }
 
 // --- Benachrichtigungen ------------------------------------------------------
@@ -4648,14 +4719,15 @@ app.get('/api/homework/offen', auth, (req, res) => {
 // Ein Plan je Schule, als JSON in `schools`. Gebaut vom Admin; sichtbar fuer alle erst nach der
 // Freigabe - vorher zum Testen nur fuer Admins. Die Wegsuche laeuft im Browser (raumplan.js).
 
+/** Der Plan, wenn dieser Nutzer ihn sehen darf - sonst null. */
+function raumplanFuer(user, schule = schuleVon(user.id)) {
+  if (!schule.raumplan || !(schule.raumplan_frei === 1 || user.is_admin === 1)) return null;
+  try { return raumplanSaeubern(JSON.parse(schule.raumplan)); } catch { return null; }
+}
+
 app.get('/api/raumplan', auth, (req, res) => {
   const schule = schuleVon(req.user.id);
-  const frei = schule.raumplan_frei === 1;
-  let plan = null;
-  if (schule.raumplan && (frei || req.user.is_admin === 1)) {
-    try { plan = raumplanSaeubern(JSON.parse(schule.raumplan)); } catch { plan = null; }
-  }
-  res.json({ plan, frei });
+  res.json({ plan: raumplanFuer(req.user, schule), frei: schule.raumplan_frei === 1 });
 });
 
 app.put('/api/raumplan', auth, admin, (req, res) => {
@@ -4666,6 +4738,44 @@ app.put('/api/raumplan', auth, admin, (req, res) => {
   db.prepare('UPDATE schools SET raumplan = ?, raumplan_frei = ? WHERE id = ?')
     .run(JSON.stringify(plan), frei, schuleVon(req.user.id).id);
   res.json({ plan, frei: !!frei });
+});
+
+// --- WC-Meldungen --------------------------------------------------------------
+// Ist ein WC gesperrt? Je Ort zaehlt die letzte Meldung, fuer alle an der Schule sichtbar - mit Namen
+// und Uhrzeit, damit niemand anonym Unfug meldet. Sie gilt nur am selben Tag: ueber Nacht ist wieder
+// alles offen, und eine vergessene Meldung bleibt nicht ewig stehen.
+
+const wcListe = schoolId => sql(`SELECT m.ort, m.gesperrt, m.user_id, m.created_at, u.username, u.display_name
+  FROM wc_meldungen m JOIN users u ON u.id = m.user_id
+  WHERE m.school_id = ? AND date(m.created_at, 'localtime') = date('now', 'localtime') ORDER BY m.ort`).all(schoolId)
+  .map(m => ({ ort: m.ort, gesperrt: m.gesperrt === 1, user_id: m.user_id, von: nameVon(m), created_at: m.created_at }));
+
+app.get('/api/wc', auth, (req, res) => {
+  const schule = schuleVon(req.user.id);
+  res.json(raumplanFuer(req.user, schule) ? wcListe(schule.id) : []);
+});
+
+app.put('/api/wc', auth, bremse('wc', 20), (req, res) => {
+  const schule = schuleVon(req.user.id), plan = raumplanFuer(req.user, schule);
+  if (!plan) return res.status(404).json({ error: 'Für deine Schule gibt es keinen Raumplan' });
+  if (typeof req.body?.gesperrt !== 'boolean') return res.status(400).json({ error: 'gesperrt: true oder false' });
+  const ort = wcOrte(plan).find(w => w.ort === req.body.ort)?.ort;
+  if (!ort) return res.status(400).json({ error: 'Dieses WC gibt es im Raumplan nicht' });
+  sql(`INSERT INTO wc_meldungen(school_id, ort, gesperrt, user_id, created_at) VALUES(?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(school_id, ort) DO UPDATE SET gesperrt = excluded.gesperrt, user_id = excluded.user_id,
+      created_at = excluded.created_at`).run(schule.id, ort, req.body.gesperrt ? 1 : 0, req.user.id);
+  res.json(wcListe(schule.id));
+});
+
+// Zurueckziehen: die eigene Meldung, ein Admin jede - auch die zu einem WC, das es im Plan nicht mehr gibt.
+app.delete('/api/wc/:ort', auth, bremse('wc', 20), (req, res) => {
+  const schule = schuleVon(req.user.id);
+  const m = sql('SELECT user_id FROM wc_meldungen WHERE school_id = ? AND ort = ?').get(schule.id, req.params.ort);
+  if (!m) return res.status(404).json({ error: 'Diese Meldung gibt es nicht (mehr)' });
+  if (m.user_id !== req.user.id && req.user.is_admin !== 1)
+    return res.status(403).json({ error: 'Das ist nicht deine Meldung' });
+  sql('DELETE FROM wc_meldungen WHERE school_id = ? AND ort = ?').run(schule.id, req.params.ort);
+  res.json(wcListe(schule.id));
 });
 
 // --- Nachrichten der Schule ----------------------------------------------------

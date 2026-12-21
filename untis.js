@@ -65,23 +65,48 @@ export function entschluesseln(gespeichert) {
 
 const RPC_TIMEOUT = 15_000;
 
+/**
+ * Ein Fehler, der von selbst vergeht: Verbindung weg, Zeitueberschreitung, Ueberlast, Wartungsseite.
+ * Der Abgleich versucht es dann bald noch einmal und behelligt niemanden. Alles ohne diese Marke -
+ * ein falsches Passwort etwa - braucht den Nutzer.
+ */
+const aussetzer = (text, cause) => Object.assign(new Error(text, { cause }), { voruebergehend: true });
+
+/**
+ * Abrufen, mit einem zweiten Anlauf, wenn die Verbindung abreisst. Das passiert oft genau beim ersten
+ * Aufruf nach einer Pause: Node nimmt eine offene Verbindung wieder, die der Server laengst
+ * geschlossen hat. "fetch failed" sagt einem Schueler nichts - Netzfehler bekommen lesbaren Text.
+ */
+async function abrufen(url, opt) {
+  for (let versuch = 1; ; versuch++) {
+    let res;
+    try {
+      res = await fetch(url, { ...opt, signal: AbortSignal.timeout(RPC_TIMEOUT) });
+    } catch (err) {
+      if (err.name === 'TimeoutError') throw aussetzer('WebUntis antwortet nicht (Zeitüberschreitung)', err);
+      if (versuch === 2) throw aussetzer('WebUntis ist nicht erreichbar', err);
+      await new Promise(r => setTimeout(r, 500));
+      continue;
+    }
+    if (res.status === 429 || res.status >= 500) throw aussetzer(`WebUntis antwortet mit ${res.status}`);
+    return res;
+  }
+}
+
 async function rpc(url, method, params, cookie) {
-  // "fetch failed" sagt einem Schueler nichts - Netzfehler bekommen einen lesbaren Text.
-  const res = await fetch(url, {
+  const res = await abrufen(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(cookie && { cookie }) },
     body: JSON.stringify({ id: 'stundenplan', method, params, jsonrpc: '2.0' }),
-    signal: AbortSignal.timeout(RPC_TIMEOUT),
-  }).catch(err => {
-    throw new Error(err.name === 'TimeoutError'
-      ? 'WebUntis antwortet nicht (Zeitüberschreitung)'
-      : 'WebUntis ist nicht erreichbar — stimmt der Server der Schule?');
   });
   if (!res.ok) throw new Error(`WebUntis antwortet mit ${res.status}`);
-  const daten = await res.json().catch(() => { throw new Error('WebUntis antwortet nicht mit JSON'); });
+  // Kein JSON heisst fast immer: eine Wartungsseite.
+  const daten = await res.json().catch(() => { throw aussetzer('WebUntis antwortet nicht mit JSON'); });
   // WebUntis meldet Fachfehler mit HTTP 200 und einem error-Objekt - ohne diese Pruefung liefe
   // ein falsches Passwort als "leerer Stundenplan" durch.
-  if (daten.error) throw new Error(daten.error.message || `WebUntis-Fehler ${daten.error.code}`);
+  // -8504: "bad credentials" - das kann nur der Nutzer beheben, also soll er es auch verstehen.
+  if (daten.error) throw new Error(daten.error.code === -8504 ? 'Benutzername, Passwort oder Schlüssel stimmt nicht. Bitte neu mit WebUntis verbinden.'
+    : daten.error.message || `WebUntis-Fehler ${daten.error.code}`);
   return { ergebnis: daten.result, cookie: res.headers.getSetCookie?.()[0]?.split(';')[0] ?? cookie };
 }
 
@@ -146,9 +171,7 @@ export async function loginMitSchluessel(server, schule, user, schluessel) {
 
   // Wer man ist, steht nicht in der Antwort der Anmeldung, sondern in der App-Konfiguration -
   // und ohne personId/personType laesst sich kein Stundenplan abrufen.
-  const res = await fetch(`${host}/WebUntis/api/app/config`, {
-    headers: { cookie }, signal: AbortSignal.timeout(RPC_TIMEOUT),
-  }).catch(() => { throw new Error('WebUntis ist nicht erreichbar'); });
+  const res = await abrufen(`${host}/WebUntis/api/app/config`, { headers: { cookie } });
   if (!res.ok) throw new Error(`WebUntis antwortet mit ${res.status}`);
   const nutzer = (await res.json().catch(() => ({})))?.data?.loginServiceConfig?.user;
   const person = nutzer?.persons?.find(p => p.id === nutzer.personId);
@@ -668,11 +691,10 @@ export async function raster(sitzung) {
  * und die Anfrage wiederholt. Der Token bleibt im Speicher dieser Sitzung, nirgends sonst.
  */
 export async function rest(sitzung, pfad) {
-  const ruf = () => fetch(sitzung.host + pfad, {
+  const ruf = () => abrufen(sitzung.host + pfad, {
     headers: { cookie: sitzung.cookie, 'x-requested-with': 'XMLHttpRequest',
       ...(sitzung.bearer && { authorization: `Bearer ${sitzung.bearer}` }) },
-    signal: AbortSignal.timeout(RPC_TIMEOUT),
-  }).catch(() => { throw new Error('WebUntis ist nicht erreichbar'); });
+  });
   let res = await ruf();
   if ((res.status === 401 || res.status === 403) && sitzung.bearer === undefined) {
     sitzung.bearer = await bearerHolen(sitzung);
