@@ -2567,7 +2567,7 @@ function schuleSichern(server, school, name, quelle = 'untis') {
   const da = db.prepare('SELECT * FROM schools WHERE server = ? AND school = ?').get(server, school);
   if (da) {
     // Der Anzeigename aus der Schulsuche gewinnt: bei der Umstellung auf mehrere Schulen stand in
-    // der Standardschule nur ihr Anmeldename ("gym-nordhorn"), und den will niemand lesen.
+    // der Standardschule nur ihr Anmeldename ("gym-beispiel"), und den will niemand lesen.
     if (name && da.name !== anzeige)
       db.prepare('UPDATE schools SET name = ? WHERE id = ?').run(anzeige, da.id);
     return db.prepare('SELECT * FROM schools WHERE id = ?').get(da.id);

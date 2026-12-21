@@ -2834,15 +2834,15 @@ test('WebUntis: der Schluessel-Login spricht das dokumentierte Protokoll', async
       { headers: { 'content-type': 'application/json' } });
   };
 
-  const sitzung = await loginMitSchluessel('gymnasium-nordhorn.webuntis.com', 'gymnasium-nordhorn',
+  const sitzung = await loginMitSchluessel('gymnasium-beispiel.webuntis.com', 'gymnasium-beispiel',
     'nora', 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
 
   const [anmeldung, konfig] = gesehen;
   const u = new URL(anmeldung.url);
-  assert.equal(u.origin, 'https://gymnasium-nordhorn.webuntis.com', 'immer https');
+  assert.equal(u.origin, 'https://gymnasium-beispiel.webuntis.com', 'immer https');
   assert.equal(u.pathname, '/WebUntis/jsonrpc_intern.do');
   assert.equal(u.searchParams.get('m'), 'getUserData2017');
-  assert.equal(u.searchParams.get('school'), 'gymnasium-nordhorn');
+  assert.equal(u.searchParams.get('school'), 'gymnasium-beispiel');
   assert.equal(u.searchParams.get('v'), 'i2.2');
 
   const gesendet = JSON.parse(anmeldung.opt.body);
@@ -2853,12 +2853,12 @@ test('WebUntis: der Schluessel-Login spricht das dokumentierte Protokoll', async
   assert.equal(typeof auth.clientTime, 'number');
   assert.equal(JSON.stringify(gesendet).includes('GEZDGNBV'), false, 'der Schluessel selbst geht nie raus');
 
-  assert.equal(konfig.url, 'https://gymnasium-nordhorn.webuntis.com/WebUntis/api/app/config');
+  assert.equal(konfig.url, 'https://gymnasium-beispiel.webuntis.com/WebUntis/api/app/config');
   assert.equal(konfig.opt.headers.cookie, 'JSESSIONID=sitzung42', 'die Sitzung wird mitgenommen');
 
   assert.equal(sitzung.personId, 4711);
   assert.equal(sitzung.personType, 5);
-  assert.equal(sitzung.url, 'https://gymnasium-nordhorn.webuntis.com/WebUntis/jsonrpc.do?school=gymnasium-nordhorn',
+  assert.equal(sitzung.url, 'https://gymnasium-beispiel.webuntis.com/WebUntis/jsonrpc.do?school=gymnasium-beispiel',
     'der Stundenplan kommt danach ueber den normalen Weg');
 });
 
@@ -7928,6 +7928,56 @@ test('Raumplan-Tueren: Raumtueren fuehren hinein, Zwischentueren teilen den Gang
     { x: 4, y: 8, r: 'v', l: 9 }, { x: '5', y: '5', r: 'x', l: 'viel', gesperrt: 2 }, null, 'Unfug'] }] }).etagen[0].tueren;
   assert.deepEqual(s, [{ x: 4, y: 8, r: 'v', l: 2, gesperrt: 0 }, { x: 5, y: 5, r: 'v', l: 1, gesperrt: 2 }]);
   assert.equal(rp.saeubern({ etagen: [{ felder: [], tueren: Array(900).fill({ x: 1, y: 1 }) }] }).etagen[0].tueren.length, 600);
+});
+
+// --- 3.4.0: der echte Plan mit Tueren -----------------------------------------------------------------
+
+test('Raumplan-Tueren: ein Nebenraum hinter einem Raum ist erreichbar, gestrichelt und nur wenn noetig', async () => {
+  // Mensa am Gang, die Kueche nur ueber die Mensa. B liegt hinter der Mensa am Gang.
+  const felder = [['flur', '', 0, 8, 40, 3], ['raum', 'Mensa', 10, 4, 8, 4], ['raum', 'Küche', 18, 4, 4, 4], ['raum', 'A', 0, 4, 4, 4], ['raum', 'B', 30, 4, 4, 4]];
+  const tueren = [{ x: 12, y: 8, r: 'h', l: 2 }, { x: 18, y: 5, r: 'v', l: 1 }, { x: 1, y: 8, r: 'h', l: 1 }, { x: 31, y: 8, r: 'h', l: 1 }];
+  const { rp, plan } = await planBau({ felder, tueren });
+  const w = rp.weg(plan, 'A', 'Küche');
+  assert.deepEqual(artenAuf(rp, plan, w), ['A', 'flur', 'Mensa', 'Küche']);
+  assert.deepEqual(rp.abschnitte(plan, 0, w).map(a => a.strich), [false, true]);
+  assert.equal(rp.etappen(plan, w)[0].erlaubnis, true);
+  // Zum Raum selbst und an ihm vorbei bleibt alles frei.
+  for (const ziel of ['Mensa', 'B']) {
+    const frei = rp.weg(plan, 'A', ziel);
+    assert.ok(!artenAuf(rp, plan, frei).includes('Küche') && rp.abschnitte(plan, 0, frei).every(a => !a.strich), ziel);
+  }
+  // Lieber durch einen Bereich mit Erlaubnis als durch einen fremden Raum - auch wenn es laenger ist.
+  const { plan: zwei } = await planBau({ felder: [...felder, ['flur', 'Hintereingang', 22, 5, 2, 3, { gesperrt: 2 }]], tueren: [...tueren, { x: 22, y: 5, r: 'v', l: 1 }] });
+  assert.deepEqual(artenAuf(rp, zwei, rp.weg(zwei, 'A', 'Küche')), ['A', 'flur', 'Hintereingang', 'Küche']);
+  // Gesperrte Tuer: kein Schleichweg.
+  const { plan: zu } = await planBau({ felder, tueren: tueren.map((t, i) => (i === 1 ? { ...t, gesperrt: 1 } : t)) });
+  assert.equal(rp.weg(zu, 'A', 'Küche'), null);
+});
+
+test('Raumplan-Tueren: neben der Tuer zwischen zwei Flaechen ist Wand', async () => {
+  // Halle oben, Foyer darunter, beide 10 breit; die Tuer sitzt ganz rechts.
+  const felder = [['flur', 'Halle', 0, 4, 10, 4], ['flur', 'Foyer', 0, 8, 10, 4], ['raum', 'A', 0, 1, 2, 3], ['raum', 'B', 0, 12, 2, 3], ['flur', 'Anbau', 10, 4, 3, 8]];
+  const y = w => w.find((p, i) => w[i - 1]?.y === 7 && p.y === 8)?.x;
+  const { rp, plan: ohne } = await planBau({ felder });
+  assert.ok(y(rp.weg(ohne, 'A', 'B')) < 2, 'ohne Tuer geradeaus');
+  const { plan } = await planBau({ felder, tueren: [{ x: 6, y: 8, r: 'h', l: 2 }] });
+  assert.ok([6, 7].includes(y(rp.weg(plan, 'A', 'B'))), 'mit Tuer durch die Tuer');
+  // Ist sie zu, bleibt der Anbau - die Kante der Halle daneben ist eine andere.
+  const { plan: zu } = await planBau({ felder, tueren: [{ x: 6, y: 8, r: 'h', l: 2, gesperrt: 1 }] });
+  assert.ok(artenAuf(rp, zu, rp.weg(zu, 'A', 'B')).includes('Anbau'));
+});
+
+test('Raumplan: das Behinderten-WC wird nie von selbst vorgeschlagen, schmale Felder sind hochkant beschriftet', async () => {
+  const { rp, plan } = await planBau({ felder: [['flur', '', 0, 8, 40, 3], ['raum', 'A', 0, 4, 4, 4], ['raum', 'WC Behinderte', 5, 4, 2, 4], ['raum', 'WC Herren', 20, 4, 3, 4],
+    ['freizeit', 'Arbeitsnische 1', 30, 0, 2, 8], ['freizeit', 'Mensa', 34, 11, 5, 2]] });
+  for (const n of ['WC Behinderte', 'WC barrierefrei', 'WC Rolli', 'Toilette ♿']) assert.equal(rp.wcArt(n), 'barrierefrei', n);
+  assert.equal(rp.weg(plan, 'A', 'WC').at(-1).x, 20, 'das naechste ist das der Herren, obwohl das andere naeher liegt');
+  assert.equal(rp.weg(plan, 'A', 'WC Behinderte EG').at(-1).x, 5, 'mit Namen gefunden');
+  assert.deepEqual(rp.wcOrte(plan).map(w => w.ort), ['WC Behinderte EG', 'WC Herren EG'], 'und meldbar');
+  const svg = rp.zeichnen(plan, 0);
+  assert.match(svg, /rotate\(-90 [\d.]+ [\d.]+\)"[^>]*>Arbeitsnische 1</);
+  assert.equal(svg.match(/rotate\(-90/g).length, 1, 'nur das schmale');
+  assert.match(svg, />WC<\/text>.*>Behinderte<\/text>/);
 });
 
 test('WC-Meldungen: anlegen, lesen, aendern, loeschen - und wer das darf', async () => {

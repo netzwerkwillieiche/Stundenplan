@@ -247,7 +247,7 @@ wird die Anbindung deshalb komplett im Profil, ohne Zutun eines Admins:
 
 - **Profil → WebUntis → Schule suchen**: WebUntis beantwortet die Schulsuche öffentlich. Das ist
   nötig, weil in der Anmelde-URL nicht der Anzeigename der Schule steht, sondern ihr *Anmeldename*
-  (`gymnasium-nordhorn`, nicht „Gymnasium Nordhorn") — den kennt sonst niemand.
+  (`gymnasium-beispiel`, nicht „Gymnasium Beispiel") — den kennt sonst niemand.
 - Danach der eigene WebUntis-Benutzername und **entweder das Passwort oder der Zugriffsschlüssel**
   (siehe unten).
 - Die **eingestellte Schule ist die Vorgabe** — gesetzt von dem, dessen Anmeldung dort als Erstes
@@ -844,11 +844,17 @@ auf „Jetzt abgleichen“ drückte.
   Gang und haben dieselben drei Stufen. Im Editor mit dem Werkzeug „Tür“ klicken oder ziehen; „Türen
   vorschlagen“ setzt jedem Raum ohne Tür eine an die längste Flurseite. Räume ohne Tür bleiben wie bisher
   überall am Flur erreichbar.
+- **Nebenräume:** Hat ein Raum nur eine Tür zu einem anderen Raum (die Küche hinter der Mensa), führt der Weg
+  dort hindurch, gestrichelt und nur, wenn es nicht anders geht (`KOSTEN.durchgang`).
+- **Foyers:** Liegt eine Tür zwischen zwei Flächen, ist der Rest dieser Kante Wand.
+- Schmale, hohe Flächen wie Arbeitsnischen sind hochkant beschriftet, enge WCs in zwei Zeilen.
 
 **WCs.** Die Etage steht automatisch dabei („WC Damen 1. OG“). „Mein WC“ im Profil legt fest, was „Nächstes
 WC“ im Stundenfenster und die Suche nach „WC“ meinen; das sieht nur man selbst. Im Raumplan lassen sich WCs
 als gesperrt oder offen melden, für alle an der Schule sichtbar mit Name und Uhrzeit. Die Wegsuche lässt
-gesperrte aus, über Nacht ist wieder alles offen. `GET/PUT /api/wc`, `DELETE /api/wc/:ort`.
+gesperrte aus, über Nacht ist wieder alles offen. `GET/PUT /api/wc`, `DELETE /api/wc/:ort`. Ein
+Behinderten-WC („WC Behinderte“, „WC barrierefrei“) ist wählbar und meldbar, aber „Nächstes WC“ schlägt es
+niemandem vor.
 
 ## Neu in 3.3.2
 

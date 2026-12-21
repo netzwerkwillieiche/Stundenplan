@@ -111,11 +111,12 @@ export function rastern(etage, felder = etage.felder) {
 const ORTE = new Set(['raum', 'hof', 'sport', 'freizeit']);
 export const istOrt = f => !!f?.name && f.gesperrt !== 1 && ORTE.has(f.art);
 
-/** 'damen', 'herren', 'egal' (ohne Angabe) oder 'lehrer' - und null, wenn es kein WC ist. */
+/** 'damen', 'herren', 'egal' (ohne Angabe), 'barrierefrei' oder 'lehrer' - und null, wenn es kein WC ist. */
 export const wcArt = name => {
   const s = String(name ?? '');
   if (!/^\s*(wc|toiletten?|klo)(?![a-zäöüß])/i.test(s)) return null;
   if (/\blk\b|lehr|personal/i.test(s)) return 'lehrer';
+  if (/behindert|barrierefrei|rolli|♿/i.test(s)) return 'barrierefrei';
   return /damen|mädchen|frauen/i.test(s) ? 'damen' : /herren|jungen|männer/i.test(s) ? 'herren' : 'egal';
 };
 /** Der Name nach aussen. WCs heissen auf jeder Etage gleich - deshalb steht die Etage dabei. */
@@ -125,13 +126,14 @@ export const ortName = (etage, f) => (wcArt(f.name) && !norm(f.name).includes(no
 export const wcOrte = plan => (plan?.etagen ?? []).flatMap((e, i) => e.felder
   .filter(f => istOrt(f) && wcArt(f.name)).map(f => ({ ort: ortName(e, f), etage: i, art: wcArt(f.name) })));
 
-/** Meint `gesucht` - ein Text oder eine Pruefung (f, etage) - diesen Ort? "WC" allein meint jedes ausser dem der Lehrer. */
+/** Meint `gesucht` - ein Text oder eine Pruefung (f, etage) - diesen Ort? "WC" allein meint jedes ausser dem der Lehrer
+ *  und dem Behinderten-WC - das soll frei bleiben fuer die, die es brauchen. */
 const gemeint = (etage, f, gesucht) => {
   if (!istOrt(f)) return false;
   if (typeof gesucht === 'function') return gesucht(f, etage);
   const art = wcArt(f.name);
   return trifft(f.name, gesucht) || (!!art && (norm(ortName(etage, f)) === norm(gesucht)
-    || (art !== 'lehrer' && /^(wc|toiletten?|klo)$/.test(norm(gesucht)))));
+    || (!['lehrer', 'barrierefrei'].includes(art) && /^(wc|toiletten?|klo)$/.test(norm(gesucht)))));
 };
 
 /** Alle Orte des Plans, einmal je Name, wie eingetragen (WCs mit Etage). */
@@ -258,8 +260,12 @@ export function tuerenVorschlagen(plan, e) {
  *   treppenhaus, fenster und wand - dann ist es ja klar.
  * - erlaubnis: je Bereich oder Tuer "nur mit Erlaubnis". Teurer als alles andere zusammen: dort geht es
  *   nur durch, wenn das Ziel sonst nicht zu erreichen ist.
+ * - durchgang: durch einen fremden Raum, von Tuer zu Tuer. Der allerletzte Ausweg, fuer Nebenraeume, die
+ *   nur dort ihre Tuer haben (die Kueche hinter der Mensa) - ebenso gestrichelt.
  */
-const KOSTEN = { etage: 1000, treppe: 8, quer: 20, treppenhaus: 10, fenster: 40, wand: 200, erlaubnis: 1e6 };
+const KOSTEN = { etage: 1000, treppe: 8, quer: 20, treppenhaus: 10, fenster: 40, wand: 200, erlaubnis: 1e6, durchgang: 1e8 };
+/** Kein Eintrag im Plan, sondern der Rest einer Kante, in der eine Tuer sitzt. */
+const WAND = { gesperrt: 1 };
 
 /** Kleinster zuerst - ein Binaerheap, mehr braucht die Wegsuche nicht. */
 function heap() {
@@ -290,13 +296,14 @@ function heap() {
  * Der Weg von Raum zu Raum: Dijkstra ueber (Etage, x, y) mit den KOSTEN oben.
  *
  * Begehbar sind Flur, Treppe, Freizeit, Hof und Sport; Raeume nur als Start oder Ziel - durch einen
- * Klassenraum laeuft niemand hindurch. Gesperrtes nie. Treppen gleichen Namens verbinden die
+ * Klassenraum laeuft niemand hindurch, ausser ein Nebenraum hat nur dort seine Tuer. Gesperrtes nie. Treppen gleichen Namens verbinden die
  * Etagen - immer zur naechsten Etage darueber und darunter, die diese Treppe hat, nicht quer
  * ueber alle: so geht der Weg EG → 1. OG → 2. OG, und ein Plan mit Treppe nur im EG und 2. OG
  * bleibt trotzdem verbunden. Man kommt dort an, wo man losgegangen ist: hat eine Treppe mehrere
  * Felder (zwei Laeufe), im naechstgelegenen, und darin an derselben Stelle. "nur hinein" heisst: von
  * dieser Etage in die Treppe, aber nicht aus ihr heraus auf diese Etage, "nur heraus" umgekehrt.
- * Hat ein Raum Tueren, geht es nur durch sie hinein und hinaus. `zu`: Namen gesperrter Orte (WCs), die
+ * Hat ein Raum Tueren, geht es nur durch sie hinein und hinaus. Liegt eine Tuer zwischen zwei Flaechen
+ * (Foyer und Halle), ist der Rest dieser Kante Wand. `zu`: Namen gesperrter Orte (WCs), die
  * als Ziel ausscheiden, solange ein anderes in Frage kommt.
  * Ergebnis: Liste { etage, x, y } - oder null.
  */
@@ -322,7 +329,15 @@ export function weg(plan, startRaum, zielRaum, { zu = null } = {}) {
     for (const t of et.tueren ?? []) for (let i = 0; i < t.l; i++) {
       const [x, y] = t.r === 'v' ? [t.x, t.y + i] : [t.x + i, t.y];
       const a = gitter[e][y][x], b = t.r === 'v' ? gitter[e][y][x - 1] : gitter[e][y - 1][x];
-      if (a !== b) for (const f of [a, b]) if (f?.art === 'raum') mitTuer.add(f);
+      if (a === b) continue;
+      for (const f of [a, b]) if (f?.art === 'raum') mitTuer.add(f);
+      if (!a || !b || a.art === 'raum' || b.art === 'raum') continue;
+      for (const s of [1, -1]) for (let j = 1; ; j++) {
+        const [x2, y2] = t.r === 'v' ? [x, y + s * j] : [x + s * j, y];
+        const kante = (y2 * et.b + x2) * 2 + (t.r === 'v' ? 0 : 1);
+        if (gitter[e][y2]?.[x2] !== a || (t.r === 'v' ? gitter[e][y2][x2 - 1] : gitter[e][y2 - 1][x2]) !== b || linien[e].has(kante)) break;
+        linien[e].set(kante, WAND);
+      }
     }
   });
 
@@ -379,15 +394,16 @@ export function weg(plan, startRaum, zielRaum, { zu = null } = {}) {
     const fern = q => (q.x - zx) ** 2 + (q.y - zy) ** 2;   // dort verdeckt: die naechste sichtbare
     return { e: t.e, ...t.kacheln.reduce((a, b) => (fern(b) < fern(a) ? b : a)) };
   });
-  const darfBetreten = (f, von) => {
+  const darfBetreten = (f, von, tuer) => {
     if (!f || f.gesperrt === 1) return false;
-    if (f.art === 'raum') return istZiel.has(f) || istStart.has(f) || f.gesperrt === 2;
+    if (f.art === 'raum') return !!tuer || istZiel.has(f) || istStart.has(f) || f.gesperrt === 2;
     if (f.art === 'treppe' && von?.art !== 'treppe' && f.zugang === 'nur_raus') return false;
     return BEGEHBAR.has(f.art);
   };
   const darfVerlassen = (f, nach) => !(f?.art === 'treppe' && nach?.art !== 'treppe' && f.zugang === 'nur_rein');
   const aufschlag = (a, b, g, tuer) => {
-    const quer = a.art === 'treppe' && !g ? KOSTEN.quer : 0, erlaubt = b.gesperrt === 2 ? KOSTEN.erlaubnis : 0;
+    const quer = a.art === 'treppe' && !g ? KOSTEN.quer : 0, erlaubt = b.gesperrt === 2 ? KOSTEN.erlaubnis
+      : b.art === 'raum' && !istZiel.has(b) && !istStart.has(b) ? KOSTEN.durchgang : 0;
     if (tuer) return quer + erlaubt;
     // Ein Raum als Durchgang (nur mit Erlaubnis) hat eine Tuer - sonst waere er keiner.
     if (a.art === 'raum' && b.art === 'raum') return erlaubt + (a.gesperrt === 2 || b.gesperrt === 2 ? 0 : KOSTEN.wand);
@@ -417,7 +433,7 @@ export function weg(plan, startRaum, zielRaum, { zu = null } = {}) {
       const preis = 1 + (t?.gesperrt === 2 ? KOSTEN.erlaubnis : 0);
       if (f === hier) weiter(c.e, x, y, c.g, preis);
       else if (!t && (mitTuer.has(f) || mitTuer.has(hier))) continue;   // Wand - die Tuer ist woanders
-      else if (darfVerlassen(hier, f) && darfBetreten(f, hier)) weiter(c.e, x, y, 0, preis + aufschlag(hier, f, c.g, t));
+      else if (darfVerlassen(hier, f) && darfBetreten(f, hier, t)) weiter(c.e, x, y, 0, preis + aufschlag(hier, f, c.g, t));
     }
     if (hier.art === 'treppe' && hier.name)
       for (const a of ankunft(hier, c.e, c.x, c.y))
@@ -444,13 +460,15 @@ export function weg(plan, startRaum, zielRaum, { zu = null } = {}) {
 }
 
 /**
- * Ein Wegstueck auf einer Etage in Abschnitte teilen: frei oder "nur mit Erlaubnis" (gestrichelt).
+ * Ein Wegstueck auf einer Etage in Abschnitte teilen: frei oder "nur mit Erlaubnis" (gestrichelt), wozu
+ * auch ein fremder Raum gehoert, durch den es geht.
  * `von`/`bis` sind Stellen im Stueck; ein Abschnitt beginnt, wo der vorige endet. An einer Tuer gehoert
  * je ein Schritt davor und danach dazu - ein einzelner waere kaum zu sehen.
  */
 export function abschnitte(plan, e, stueck, gitter = rastern(plan.etagen[e], felderAuf(plan, e))) {
   const et = plan.etagen[e], linien = tuerLinien(et), raus = [];
-  const zu = p => gitter[p.y]?.[p.x]?.gesperrt === 2;
+  const enden = [stueck[0], stueck.at(-1)].map(p => gitter[p?.y]?.[p?.x]);
+  const zu = p => { const f = gitter[p.y]?.[p.x]; return f?.gesperrt === 2 || (f?.art === 'raum' && !enden.includes(f)); };
   const tuer = i => i > 0 && i < stueck.length && tuerZwischen(linien, et.b, stueck[i - 1].x, stueck[i - 1].y,
     stueck[i].x - stueck[i - 1].x, stueck[i].y - stueck[i - 1].y)?.gesperrt === 2;
   for (let i = 1; i < stueck.length; i++) {
@@ -553,7 +571,7 @@ export function zeichnen(plan, etageIndex, pfad = null, { start = '', ziel = '',
     const [erstes, ...rest] = f.name.split(/\s+/);
     const eng = rest.length && f.name.length * 5.4 > f.w * k;
     const zwei = f.art !== 'raum' ? null
-      : ortName(et, f) !== f.name ? { nummer: f.name, bezeichnung: et.name }   // WC mit Etage darunter
+      : ortName(et, f) !== f.name && !eng ? { nummer: f.name, bezeichnung: et.name }   // WC mit Etage darunter
         : zerlegt(f.name) ?? (eng ? { nummer: erstes, bezeichnung: rest.join(' ') } : null);
     if (zwei && f.w * k >= 18 && f.h * k >= 34) {
       const passt = (t, max) => Math.min(max, f.w * k / Math.max(3, t.length * .6));
@@ -563,8 +581,11 @@ export function zeichnen(plan, etageIndex, pfad = null, { start = '', ziel = '',
       teile.push(zeile(zwei.nummer, klein < 5 ? 0 : -6, Math.max(9, passt(zwei.nummer, 14))));
       if (klein >= 5) teile.push(zeile(zwei.bezeichnung, 8, klein));
     } else if (text && f.w * k >= 18 && f.h * k >= 12) {
-      const gross = Math.max(9, Math.min(14, Math.floor(Math.min(f.w * k / Math.max(3, text.length * .6), f.h * k * .5))));
-      teile.push(`<text x="${(f.x + f.w / 2) * k}" y="${(f.y + f.h / 2) * k}" font-size="${gross}" text-anchor="middle"`
+      // Schmal und hoch (die Nische am Gang): von unten nach oben geschrieben.
+      const hochkant = f.h > f.w && text.length * 5.4 > f.w * k, [lang, quer] = hochkant ? [f.h, f.w] : [f.w, f.h];
+      const gross = Math.max(9, Math.min(14, Math.floor(Math.min(lang * k / Math.max(3, text.length * .6), quer * k * .5))));
+      const [x, y] = [(f.x + f.w / 2) * k, (f.y + f.h / 2) * k];
+      teile.push(`<text x="${x}" y="${y}"${hochkant ? ` transform="rotate(-90 ${x} ${y})"` : ''} font-size="${gross}" text-anchor="middle"`
         + ` dominant-baseline="middle" fill="${f.art === 'wand' ? '#ddd' : '#222'}" font-family="system-ui, sans-serif">${esc(text)}</text>`);
     }
     teile.push('</g>');
